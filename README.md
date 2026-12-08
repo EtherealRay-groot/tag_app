@@ -65,5 +65,8 @@ docs/superpowers/plans/          实施计划
 
 ## 状态
 
-- Android：`flutter analyze` 零 issue，60 个单测通过，debug APK 可构建，真机验收见 `CLAUDE.md`。
+- Android：`flutter analyze` 零 issue，61 个单测通过，debug APK 可构建。
+- 真机（vivo V2072A / Android 13）已验证：扫描 100+ 台 BP2001、连接（含 3 次重试）、
+  密码验证、详情页参数回显、写参数（`✅ 修改成功`）、返回断开、二维码叠加层。
+  截图：`docs/refactor/screenshot-*.png`。
 - iOS：工程与权限配置就绪，无 Mac，真机未验收。

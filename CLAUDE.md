@@ -99,7 +99,21 @@ lib/ui/                           扫描页、详情页、二维码、弹窗、�
 
 ## 状态
 
-- Android：analyze 零 issue、60 单测通过、debug APK 构建成功。
-- 真机验收清单：扫描出 BP2001 → 连接 → 密码 → 参数回读 → 改参数 → 解除报警 → 返回；
-  二维码扫 MAC 回填。
+- Android：analyze 零 issue、61 单测通过、debug APK 构建成功。
+- 真机（vivo V2072A / Android 13）已验收：扫描、连接、密码、参数写入、返回、二维码叠加层。
+  截图见 `docs/refactor/screenshot-*.png`。
 - iOS：`ios/` 工程、Info.plist 权限已就绪，无 Mac 未验收。
+
+## 真机实测结论（改代码前先看）
+
+1. **不要在连接前停扫描**。停扫描后立刻 `connectGatt` 在这台 vivo 上稳定返回 GATT
+   status 133；保持扫描（原版行为）连接成功率明显更高。已有的重试链（1s/2s 退避 +
+   autoConnect 交替）是必要的，首连失败 1~2 次属正常，界面会先显示「连接失败(status=133)」。
+2. 现网 BP2001 固件版本差异很大：实测某台的 GATT 只有
+   `1800/1801/180A/FFA0/FFB0/FFC0/FFAF`，**没有 FFD0、没有 FFC8**，
+   `FFC0` 只有 5 个特征。这种设备上：参数回读队列不会启动（`hasReadParamSupport=false`），
+   详情页参数只能来自广播包，`Measure Power` 恒为 0。
+3. 解除报警在该固件上回 `$&0A1`（不是 `$&0CA`），按 ACK 分类会落到 param 分支，
+   界面显示「❌ 设备拒绝: $&0A1」——这与原版行为一致，不是 bug。
+4. 平台层给 `connect()` 传了 15s 超时；不给的话 autoConnect 分支会挂到插件默认的 60s。
+
