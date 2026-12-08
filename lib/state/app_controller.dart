@@ -1,0 +1,913 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../ble/ble_transport.dart';
+import '../ble/device_connection.dart';
+import '../ble/universal_ble_transport.dart';
+import '../core/protocol/ble_ids.dart';
+import '../core/protocol/labels.dart';
+import '../core/protocol/param_codec.dart';
+import '../core/protocol/sensor_data.dart';
+import '../core/protocol/timings.dart';
+import '../l10n/s.dart';
+import 'app_state.dart';
+
+/// 传输层实现。测试里用 `overrideWithValue(FakeBleTransport())` 替换。
+final bleTransportProvider = Provider<BleTransport>((ref) {
+  return UniversalBleTransport();
+});
+
+final appControllerProvider =
+    NotifierProvider<AppController, AppState>(AppController.new);
+
+/// 全局协调器：扫描、连接重试、密码、参数回读、写保护、解除报警。
+///
+/// 所有异步回调都绑定自己的 deviceId（通过 [DeviceConnection] 实例），
+/// 因此多设备同时连接时不会互相覆盖状态。
+class AppController extends Notifier<AppState> {
+  late BleTransport _transport;
+  StreamSubscription<BleScanResult>? _scanSub;
+
+  /// 扫描缓冲：所有解析为 BP2001 的设备，按 deviceId 索引（插入序 = 发现顺序）。
+  final Map<String, DeviceState> _buffer = {};
+
+  final Map<String, DeviceConnection> _connections = {};
+  final Map<String, int> _retryCount = {};
+  final Map<String, int> _attempt = {};
+  final Map<String, List<int>> _pendingReads = {};
+  final Set<String> _paramWritePending = {};
+  final Map<String, Timer> _connectTimeouts = {};
+  final Map<String, Timer> _paramsLoadedTimers = {};
+
+  /// 本次连接尝试是否已经给出结论，防止「外层超时」与「onReady(false)」双重触发重试。
+  final Set<String> _connectSettled = {};
+
+  Timer? _scanTimeout;
+  Timer? _throttle;
+  Timer? _passwordTimer;
+  Timer? _rescanTimer;
+
+  int _lastFlush = 0;
+  bool _disposed = false;
+
+  /// 参数写入保护窗口内的参数码。
+  static const Set<int> _guardedCodes = {0x03, 0x04, 0x05};
+
+  @override
+  AppState build() {
+    _transport = ref.watch(bleTransportProvider);
+    ref.onDispose(_dispose);
+    _scanSub = _transport.scans.listen(
+      _onScanResult,
+      onError: (Object e) {
+        state = state.copyWith(errorMessage: 'Scan failed: $e');
+      },
+    );
+    unawaited(Future.microtask(_probeCapabilities));
+    return const AppState();
+  }
+
+  void _dispose() {
+    _disposed = true;
+    _scanSub?.cancel();
+    _scanTimeout?.cancel();
+    _throttle?.cancel();
+    _passwordTimer?.cancel();
+    _rescanTimer?.cancel();
+    for (final t in _connectTimeouts.values) {
+      t.cancel();
+    }
+    for (final t in _paramsLoadedTimers.values) {
+      t.cancel();
+    }
+    for (final c in _connections.values) {
+      unawaited(c.close());
+    }
+    _connections.clear();
+  }
+
+  // ------------------------------------------------------------ 能力探测
+
+  Future<void> _probeCapabilities() async {
+    try {
+      final supported = await _transport.isBleSupported();
+      if (_disposed) return;
+      final enabled = await _transport.isBluetoothAvailable();
+      if (_disposed) return;
+      final granted = await _transport.requestPermissions();
+      if (_disposed) return;
+      state = state.copyWith(
+        bleSupported: supported,
+        bluetoothEnabled: enabled,
+        permissionGranted: granted,
+      );
+    } catch (_) {
+      // 探测失败保持默认值，用户点扫描时会再报错。
+    }
+  }
+
+  /// 「Enable」按钮：请求开启蓝牙后刷新一次状态。
+  Future<void> enableBluetooth() async {
+    try {
+      await _transport.enableBluetooth();
+    } catch (_) {}
+    final enabled = await _transport.isBluetoothAvailable();
+    if (_disposed) return;
+    state = state.copyWith(bluetoothEnabled: enabled);
+    if (enabled) await startScan();
+  }
+
+  Future<void> requestPermissions() async {
+    final granted = await _transport.requestPermissions();
+    if (_disposed) return;
+    state = state.copyWith(permissionGranted: granted);
+    if (granted) await startScan();
+  }
+
+  // ------------------------------------------------------------------ 扫描
+
+  Future<void> startScan() async {
+    if (state.isScanning) return;
+
+    // 启动瞬间清掉没在连接/已连接的缓存（原版 keep 集语义）。
+    final keep = state.devices.values
+        .where((d) => d.conn != ConnStatus.disconnected)
+        .map((d) => d.id)
+        .toSet();
+    _buffer.removeWhere((id, _) => !keep.contains(id));
+    state = state.copyWith(
+      devices: {
+        for (final id in keep)
+          if (state.devices[id] != null) id: state.devices[id]!,
+      },
+      order: state.order.where(keep.contains).toList(),
+      clearError: true,
+    );
+
+    if (!state.bleSupported) return;
+
+    final enabled = await _transport.isBluetoothAvailable();
+    if (_disposed) return;
+    if (!enabled) {
+      // 原版这条文案不走 AppStrings，恒为英文。
+      state = state.copyWith(
+        bluetoothEnabled: false,
+        errorMessage: 'Bluetooth is not enabled.',
+      );
+      return;
+    }
+
+    try {
+      await _transport.startScan();
+      if (_disposed) return;
+      state = state.copyWith(isScanning: true, bluetoothEnabled: true);
+      _scanTimeout?.cancel();
+      _scanTimeout = Timer(scanPeriod, stopScan);
+    } catch (e) {
+      if (_disposed) return;
+      state = state.copyWith(
+        isScanning: false,
+        errorMessage: 'Scan failed: $e',
+      );
+    }
+  }
+
+  Future<void> stopScan() async {
+    if (!state.isScanning) return;
+    _scanTimeout?.cancel();
+    _scanTimeout = null;
+    state = state.copyWith(isScanning: false);
+    try {
+      await _transport.stopScan();
+    } catch (_) {
+      // 原版停止失败只打日志，不改状态。
+    }
+  }
+
+  void _onScanResult(BleScanResult result) {
+    final structures = parseAdStructures(result.rawAd);
+    // 唯一准入判据：AD 0x16 且 4C 4B。没有 Scan Response 就不显示。
+    if (!hasBp2001ServiceData(structures)) return;
+
+    final sensor = parseSensorData(structures);
+    final rawName = result.name;
+    final name = (rawName != null && rawName.isNotEmpty)
+        ? rawName
+        : (deviceNameFromAd(structures) ?? 'Unknown');
+
+    final prev = _buffer[result.deviceId] ?? state.devices[result.deviceId];
+    final interval =
+        prev == null ? 0 : result.timestamp - prev.timestamp;
+
+    _buffer[result.deviceId] = DeviceState(
+      id: result.deviceId,
+      name: name,
+      rssi: result.rssi,
+      scanIntervalMs: interval > 0 ? interval : 0,
+      timestamp: result.timestamp,
+      rawAd: result.rawAd,
+      adStructures: structures,
+      sensorData: sensor,
+      conn: prev?.conn ?? ConnStatus.disconnected,
+      authenticated: prev?.authenticated ?? false,
+      detail: prev?.detail ?? const DeviceDetail(),
+      paramsLoaded: prev?.paramsLoaded ?? false,
+      firmware: prev?.firmware ?? '',
+    );
+    _scheduleFlush();
+  }
+
+  /// 前沿节流：最多每 [listThrottle] 刷新一次列表，保证最后一包不会丢。
+  void _scheduleFlush() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final elapsed = now - _lastFlush;
+    if (elapsed >= listThrottle.inMilliseconds) {
+      _flush();
+      return;
+    }
+    _throttle ??= Timer(
+      Duration(milliseconds: listThrottle.inMilliseconds - elapsed),
+      () {
+        _throttle = null;
+        _flush();
+      },
+    );
+  }
+
+  void _flush() {
+    if (_disposed) return;
+    _lastFlush = DateTime.now().millisecondsSinceEpoch;
+    final threshold = -(state.rssiFilter + 40);
+    final devices = <String, DeviceState>{};
+    final order = <String>[];
+    for (final entry in _buffer.entries) {
+      final d = entry.value;
+      // 已连接/连接中的设备始终保留，避免信号波动时从列表消失。
+      if (d.conn == ConnStatus.disconnected && d.rssi < threshold) continue;
+      devices[entry.key] = d;
+      order.add(entry.key);
+    }
+    state = state.copyWith(devices: devices, order: order);
+  }
+
+  // ------------------------------------------------------------- 展开/筛选
+
+  void toggleExpanded(String id) {
+    state = state.copyWith(
+      expandedDeviceId: state.expandedDeviceId == id ? null : id,
+      clearExpanded: state.expandedDeviceId == id,
+    );
+  }
+
+  void setFilterText(String value) => state = state.copyWith(filterText: value);
+
+  void setMajorFilter(String value) => state = state.copyWith(majorFilter: value);
+
+  void setMinorFilter(String value) => state = state.copyWith(minorFilter: value);
+
+  void setRssiFilter(int value) {
+    state = state.copyWith(rssiFilter: value);
+    _lastFlush = 0;
+    _flush();
+  }
+
+  // ------------------------------------------------------------------ 连接
+
+  Future<void> connect(String id) async {
+    final dev = state.devices[id];
+    if (dev == null || dev.conn != ConnStatus.disconnected) return;
+    _retryCount.remove(id);
+    // 注意：**不要**在连接前停扫描。
+    // 实测（vivo V2072A / Android 13）停扫描后立刻 connectGatt 会稳定拿到
+    // GATT status 133；原版之所以能一次连上，就是因为它一直保持扫描。
+    await _tryConnect(id, 1);
+  }
+
+  Future<void> _tryConnect(String id, int attempt) async {
+    if (_disposed) return;
+
+    final old = _connections.remove(id);
+    if (old != null) await old.close();
+    _connectTimeouts.remove(id)?.cancel();
+    _attempt[id] = attempt;
+    _connectSettled.remove(id);
+
+    final conn = DeviceConnection(deviceId: id, transport: _transport);
+    _wire(conn, id);
+    _connections[id] = conn;
+
+    _updateDevice(
+      id,
+      (d) => d.copyWith(conn: ConnStatus.connecting),
+      createIfMissing: true,
+    );
+    if (state.errorMessage != null) {
+      state = state.copyWith(clearError: true);
+    }
+
+    // 外层 30s 兜底：仍在连接中则强制 close，借失败回调进入重试。
+    _connectTimeouts[id] = Timer(connectOuterTimeout, () {
+      final dev = state.devices[id];
+      if (dev?.conn == ConnStatus.connecting) {
+        unawaited(_connections[id]?.close());
+        _handleReady(id, false);
+      }
+    });
+
+    // 第 2、4 次走后台连接，第 1、3 次直连（与原版 attempt%2==0 一致）。
+    await conn.connect(autoConnect: attempt.isEven);
+  }
+
+  void _wire(DeviceConnection conn, String id) {
+    conn.onReady = (ok) {
+      if (_connections[id] != conn) return;
+      _handleReady(id, ok);
+    };
+    conn.onDisconnected = () {
+      if (_connections[id] != conn) return;
+      _handleUnexpectedDisconnect(id);
+    };
+    conn.onError = (error) {
+      if (_connections[id] != conn) return;
+      state = state.copyWith(errorMessage: _describeBleError(error));
+    };
+    conn.onPassword = (ok, error) {
+      if (_connections[id] != conn) return;
+      _handlePasswordResult(id, ok, error);
+    };
+    conn.onPasswordChanged = (ok, error) {
+      if (_connections[id] != conn) return;
+      state = state.copyWith(
+        editResult: ok
+            ? '✅ ${S('密码修改成功', 'Password changed')}'
+            : '❌ ${error ?? S('修改失败', 'Failed')}',
+      );
+    };
+    conn.onParam = (ok, error) {
+      if (_connections[id] != conn) return;
+      state = state.copyWith(
+        editResult: ok
+            ? '✅ ${S('修改成功', 'Modified successfully')}'
+            : '❌ ${error ?? S('修改失败', 'Modification failed')}',
+      );
+    };
+    conn.onUnlock = (ok, error) {
+      if (_connections[id] != conn) return;
+      state = state.copyWith(
+        editResult: ok
+            ? '✅ ${S('报警已解除', 'Alarm cleared')}'
+            : '❌ ${error ?? S('解除失败', 'Unlock failed')}',
+      );
+    };
+    conn.onParamRead = (reading) {
+      if (_connections[id] != conn) return;
+      _applyParamReading(id, reading);
+    };
+  }
+
+  void _handleReady(String id, bool ok) {
+    _connectTimeouts.remove(id)?.cancel();
+    // 一次尝试只结算一次（外层 30s 超时与内层 15s 失败可能同时到达）。
+    if (!_connectSettled.add(id)) return;
+
+    if (ok) {
+      _retryCount.remove(id);
+      _updateDevice(id, (d) => d.copyWith(conn: ConnStatus.connected));
+      state = state.copyWith(
+        activeDeviceId: id,
+        showPasswordDialog: true,
+        clearPasswordError: true,
+        clearError: true,
+      );
+      // 连接成功后补读固件版本（不展示，仅诊断用）。
+      Future<void>.delayed(const Duration(milliseconds: 300), () {
+        unawaited(_readFirmware(id));
+      });
+      return;
+    }
+
+    final retries = _retryCount[id] ?? 0;
+    final attempt = _attempt[id] ?? 1;
+
+    if (retries < maxConnectionRetries) {
+      _retryCount[id] = retries + 1;
+      final next = attempt + 1;
+      final delay = next == 2 ? retryDelayFirst : retryDelayRest;
+      if (state.activeDeviceId == id && state.showPasswordDialog) {
+        state = state.copyWith(
+          showPasswordDialog: false,
+          clearPasswordError: true,
+        );
+      }
+      Timer(delay, () {
+        if (!_disposed) unawaited(_tryConnect(id, next));
+      });
+      return;
+    }
+
+    // 重试耗尽。
+    _retryCount.remove(id);
+    unawaited(_connections.remove(id)?.close());
+    _updateDevice(
+      id,
+      (d) => d.copyWith(conn: ConnStatus.disconnected, authenticated: false),
+    );
+    final message = S('连接失败，请重试', 'Connection failed, try again');
+    state = state.copyWith(
+      showPasswordDialog: false,
+      clearPasswordError: true,
+      errorMessage: message,
+    );
+  }
+
+  void _handleUnexpectedDisconnect(String id) {
+    _pendingReads.remove(id);
+    _paramWritePending.remove(id);
+    _updateDevice(
+      id,
+      (d) => d.copyWith(conn: ConnStatus.disconnected, authenticated: false),
+    );
+    state = state.copyWith(
+      showPasswordDialog: false,
+      clearPasswordError: true,
+      showDetailPage: state.activeDeviceId == id ? false : state.showDetailPage,
+      clearEditResult: state.activeDeviceId == id,
+    );
+  }
+
+  Future<void> _readFirmware(String id) async {
+    final fw = await _connections[id]?.readFirmware();
+    if (_disposed || fw == null || fw.isEmpty) return;
+    _updateDevice(id, (d) => d.copyWith(firmware: fw));
+  }
+
+  /// 主动断开：关闭会话、清弹窗，并按原版节流重建扫描。
+  Future<void> disconnect(String id) async {
+    await _connections.remove(id)?.close();
+    _retryCount.remove(id);
+    _connectTimeouts.remove(id)?.cancel();
+    _pendingReads.remove(id);
+    _paramWritePending.remove(id);
+    _paramsLoadedTimers.remove(id)?.cancel();
+
+    _updateDevice(
+      id,
+      (d) => d.copyWith(conn: ConnStatus.disconnected, authenticated: false),
+    );
+
+    if (state.activeDeviceId == id) {
+      state = state.copyWith(
+        showPasswordDialog: false,
+        clearPasswordError: true,
+        showDetailPage: false,
+        clearEditResult: true,
+      );
+    }
+
+    _rescanTimer?.cancel();
+    _rescanTimer = Timer(rescanStopDelay, () async {
+      await stopScan();
+      _rescanTimer = Timer(rescanStartDelay, () {
+        if (!_disposed) unawaited(startScan());
+      });
+    });
+  }
+
+  // ------------------------------------------------------------------ 密码
+
+  Future<void> verifyPassword(String password) async {
+    if (password.length < passwordMinLength) {
+      state = state.copyWith(
+        passwordError:
+            S('密码至少4位', 'Password must be at least 4 characters'),
+      );
+      return;
+    }
+
+    final id = state.activeDeviceId;
+    if (id == null) return;
+
+    final dev = state.devices[id];
+    if (dev?.conn == ConnStatus.connecting) {
+      state = state.copyWith(
+        passwordError: S('设备重连中，请稍候…', 'Device reconnecting, please wait...'),
+      );
+      return;
+    }
+    if (dev?.conn != ConnStatus.connected) {
+      state = state.copyWith(
+        passwordError:
+            S('设备已断开，请重新连接', 'Device disconnected, please reconnect'),
+      );
+      return;
+    }
+
+    _updateDevice(
+      id,
+      (d) => d.copyWith(detail: d.detail.copyWith(password: password)),
+    );
+    state = state.copyWith(clearPasswordError: true);
+
+    await _connections[id]?.verifyPassword(password);
+
+    _passwordTimer?.cancel();
+    _passwordTimer = Timer(passwordTimeout, () {
+      if (_disposed) return;
+      if (state.showPasswordDialog && state.passwordError == null) {
+        state = state.copyWith(
+          passwordError: S('设备无响应，请重试', 'No response, try again'),
+        );
+      }
+    });
+  }
+
+  void _handlePasswordResult(String id, bool ok, String? error) {
+    _passwordTimer?.cancel();
+    if (ok) {
+      _updateDevice(id, (d) => d.copyWith(authenticated: true));
+      state = state.copyWith(
+        showPasswordDialog: false,
+        clearPasswordError: true,
+      );
+      Future<void>.delayed(toDetailDelay, () {
+        if (!_disposed) navigateToDetail(id);
+      });
+      return;
+    }
+    state = state.copyWith(
+      passwordError: error ?? S('密码错误，请重试', 'Wrong password, try again'),
+    );
+  }
+
+  /// 取消密码框：未认证的设备直接断开（原版行为）。
+  Future<void> dismissPasswordDialog() async {
+    _passwordTimer?.cancel();
+    final id = state.activeDeviceId;
+    state = state.copyWith(
+      showPasswordDialog: false,
+      clearPasswordError: true,
+    );
+    if (id == null) return;
+    final dev = state.devices[id];
+    if (dev != null && !dev.authenticated) {
+      await disconnect(id);
+    }
+  }
+
+  /// 手动重新弹出密码框（详情页「Password」行改密码时不需要它）。
+  void showPasswordDialog() {
+    state = state.copyWith(
+      showPasswordDialog: true,
+      clearPasswordError: true,
+    );
+  }
+
+  // -------------------------------------------------------------- 详情页
+
+  void navigateToDetail(String id) {
+    final dev = state.devices[id];
+    if (dev == null) return;
+    final s = dev.sensorData;
+
+    final detail = dev.detail.copyWith(
+      mac: (s != null && s.macAddress.isNotEmpty) ? s.macAddress : id,
+      name: dev.name,
+      uuid: s?.uuidHex ?? '',
+      major: s?.major ?? 0,
+      minor: s?.minor ?? 0,
+      txPowerCode: s == null ? 2 : txPowerDbmToCode(s.txPowerLevel),
+      intervalCode: s?.intervalCode ?? 0,
+    );
+
+    state = state.copyWith(
+      devices: {
+        ...state.devices,
+        id: dev.copyWith(detail: detail, paramsLoaded: false),
+      },
+      activeDeviceId: id,
+      showDetailPage: true,
+      clearEditResult: true,
+    );
+
+    Future<void>.delayed(detailReReadDelay, () {
+      unawaited(_readFirmware(id));
+    });
+    _startParamLoad(id);
+  }
+
+  Future<void> navigateBack() async {
+    final id = state.activeDeviceId;
+    if (id != null) {
+      await disconnect(id);
+    }
+    state = state.copyWith(showDetailPage: false, clearEditResult: true);
+  }
+
+  // -------------------------------------------------------------- 参数回读
+
+  void _startParamLoad(String id) {
+    final conn = _connections[id];
+    if (conn == null) return;
+
+    if (!conn.hasReadParamSupport) {
+      // 特征还没暴露（有些固件延迟），先按已加载处理，1s 后再试一次。
+      _setParamsLoaded(id);
+      Future<void>.delayed(paramRetryDelay, () {
+        if (_disposed) return;
+        final c = _connections[id];
+        if (c != null &&
+            c.hasReadParamSupport &&
+            state.showDetailPage &&
+            state.activeDeviceId == id) {
+          _readAllParams(id);
+        }
+      });
+      return;
+    }
+
+    _readAllParams(id);
+    _paramsLoadedTimers[id]?.cancel();
+    _paramsLoadedTimers[id] = Timer(paramsLoadedFallback, () {
+      _setParamsLoaded(id);
+    });
+  }
+
+  void _readAllParams(String id) {
+    _pendingReads[id] = [0x00, 0x01, 0x02, 0x03, 0x04, 0x05];
+    Future<void>.delayed(paramFirstDelay, () {
+      if (!_disposed) _readNextParam(id);
+    });
+  }
+
+  void _readNextParam(String id) {
+    final queue = _pendingReads[id];
+    if (queue == null) return;
+    if (queue.isEmpty) {
+      _pendingReads.remove(id);
+      _setParamsLoaded(id);
+      return;
+    }
+    final code = queue.removeAt(0);
+    unawaited(_connections[id]?.readParam(code));
+  }
+
+  void _setParamsLoaded(String id) {
+    _paramsLoadedTimers.remove(id)?.cancel();
+    final dev = state.devices[id];
+    if (dev == null || dev.paramsLoaded) return;
+    _updateDevice(id, (d) => d.copyWith(paramsLoaded: true));
+  }
+
+  void _applyParamReading(String id, ParamReading reading) {
+    final dev = state.devices[id];
+    if (dev == null) return;
+
+    final guarded =
+        _guardedCodes.contains(reading.code) && _paramWritePending.contains(id);
+    if (!guarded) {
+      var detail = dev.detail;
+      switch (reading.code) {
+        case 0x00:
+          detail = detail.copyWith(uuid: reading.uuidHex ?? detail.uuid);
+          break;
+        case 0x01:
+          detail = detail.copyWith(major: reading.major ?? detail.major);
+          break;
+        case 0x02:
+          detail = detail.copyWith(minor: reading.minor ?? detail.minor);
+          break;
+        case 0x03:
+          detail = detail.copyWith(
+              measurePower: reading.measurePower ?? detail.measurePower);
+          break;
+        case 0x04:
+          detail = detail.copyWith(
+              txPowerCode: reading.txPowerCode ?? detail.txPowerCode);
+          break;
+        case 0x05:
+          detail =
+              detail.copyWith(intervalCode: reading.interval ?? detail.intervalCode);
+          break;
+      }
+      _updateDevice(id, (d) => d.copyWith(detail: detail));
+    }
+
+    // 每条响应后 250ms 再读下一条。
+    Future<void>.delayed(paramStepDelay, () {
+      if (!_disposed) _readNextParam(id);
+    });
+  }
+
+  /// 参数写入前的保护：加写标记、停掉正在跑的回读队列，500ms 后解除并整轮回读。
+  void _guardWrite(String id) {
+    _paramWritePending.add(id);
+    _pendingReads.remove(id);
+    Future<void>.delayed(paramWriteGuard, () {
+      if (_disposed) return;
+      _paramWritePending.remove(id);
+      _readAllParams(id);
+    });
+  }
+
+  // -------------------------------------------------------------- 参数写入
+
+  Future<void> writeName(String name) async {
+    final id = state.activeDeviceId;
+    final conn = id == null ? null : _connections[id];
+    if (id == null || conn == null) return;
+    _updateDevice(id, (d) => d.copyWith(detail: d.detail.copyWith(name: name)));
+    state = state.copyWith(
+      editResult: S('正在写入设备名称...', 'Writing device name...'),
+    );
+    await conn.writeName(name);
+  }
+
+  Future<void> writeUuid(String uuid) async {
+    final id = state.activeDeviceId;
+    final conn = id == null ? null : _connections[id];
+    if (id == null || conn == null) return;
+    _updateDevice(
+      id,
+      (d) => d.copyWith(
+        detail: d.detail.copyWith(uuid: uuid.replaceAll('-', '').toUpperCase()),
+      ),
+    );
+    state = state.copyWith(
+      editResult: S('正在写入 UUID...', 'Writing UUID...'),
+    );
+    await conn.writeUuid(uuid);
+  }
+
+  Future<void> writeMajor(int major) async {
+    final id = state.activeDeviceId;
+    final conn = id == null ? null : _connections[id];
+    if (id == null || conn == null) return;
+    if (major < 0 || major > 65535) {
+      state = state.copyWith(
+        editResult: S('Major 必须为 0~65535', 'Major must be 0~65535'),
+      );
+      return;
+    }
+    _updateDevice(id, (d) => d.copyWith(detail: d.detail.copyWith(major: major)));
+    state = state.copyWith(
+      editResult: S('正在写入 Major...', 'Writing Major...'),
+    );
+    await conn.writeMajor(major);
+  }
+
+  Future<void> writeMinor(int minor) async {
+    final id = state.activeDeviceId;
+    final conn = id == null ? null : _connections[id];
+    if (id == null || conn == null) return;
+    if (minor < 0 || minor > 65535) {
+      state = state.copyWith(
+        editResult: S('Minor 必须为 0~65535', 'Minor must be 0~65535'),
+      );
+      return;
+    }
+    _updateDevice(id, (d) => d.copyWith(detail: d.detail.copyWith(minor: minor)));
+    state = state.copyWith(
+      editResult: S('正在写入 Minor...', 'Writing Minor...'),
+    );
+    await conn.writeMinor(minor);
+  }
+
+  Future<void> writeInterval(int code) async {
+    final id = state.activeDeviceId;
+    final conn = id == null ? null : _connections[id];
+    if (id == null || conn == null) return;
+    if (code < intervalCodeMin || code > intervalCodeMax) {
+      state = state.copyWith(
+        editResult: S('Interval 编码 1-16', 'Interval code 1-16'),
+      );
+      return;
+    }
+    _guardWrite(id);
+    _updateDevice(
+      id,
+      (d) => d.copyWith(detail: d.detail.copyWith(intervalCode: code)),
+    );
+    state = state.copyWith(
+      editResult: S('正在写入广播间隔...', 'Writing Interval...'),
+    );
+    await conn.writeInterval(code);
+  }
+
+  Future<void> writeTxPower(int code) async {
+    final id = state.activeDeviceId;
+    final conn = id == null ? null : _connections[id];
+    if (id == null || conn == null) return;
+    _guardWrite(id);
+    _updateDevice(
+      id,
+      (d) => d.copyWith(detail: d.detail.copyWith(txPowerCode: code)),
+    );
+    state = state.copyWith(
+      editResult: S('正在写入发射功率...', 'Writing Tx Power...'),
+    );
+    await conn.writeTxPower(code);
+  }
+
+  Future<void> writeMeasurePower(int dbm) async {
+    final id = state.activeDeviceId;
+    final conn = id == null ? null : _connections[id];
+    if (id == null || conn == null) return;
+    _guardWrite(id);
+    _updateDevice(
+      id,
+      (d) => d.copyWith(detail: d.detail.copyWith(measurePower: dbm)),
+    );
+    state = state.copyWith(
+      editResult: S('正在写入参考功率...', 'Writing measure power...'),
+    );
+    await conn.writeMeasurePower(dbm);
+  }
+
+  Future<void> changePassword(String password) async {
+    if (password.length < passwordMinLength) {
+      state = state.copyWith(
+        editResult: S('密码至少4位', 'Password must be at least 4 characters'),
+      );
+      return;
+    }
+    final id = state.activeDeviceId;
+    final conn = id == null ? null : _connections[id];
+    if (id == null || conn == null) return;
+    _updateDevice(
+      id,
+      (d) => d.copyWith(detail: d.detail.copyWith(password: password)),
+    );
+    await conn.changePassword(password);
+  }
+
+  Future<void> unlockAlarm() async {
+    final id = state.activeDeviceId;
+    if (id == null) return;
+    final conn = _connections[id];
+    if (conn == null) {
+      state = state.copyWith(
+        editResult: S('设备未连接', 'Device not connected'),
+      );
+      return;
+    }
+    state = state.copyWith(
+      editResult: S('正在解除报警...', 'Clearing alarm...'),
+    );
+    await conn.unlockAlarm();
+  }
+
+  // ------------------------------------------------------------- 二维码
+
+  void openQrScanner() => state = state.copyWith(showQrScanner: true);
+
+  void closeQrScanner() => state = state.copyWith(showQrScanner: false);
+
+  /// 扫到有效 MAC：回填筛选框、关叠加层，未扫描则自动开扫。
+  void onQrScanned(String mac) {
+    state = state.copyWith(filterText: mac, showQrScanner: false);
+    if (!state.isScanning) {
+      unawaited(startScan());
+    }
+  }
+
+  // ------------------------------------------------------------------ 工具
+
+  void _updateDevice(
+    String id,
+    DeviceState Function(DeviceState) update, {
+    bool createIfMissing = false,
+  }) {
+    final current = state.devices[id] ?? _buffer[id];
+    if (current == null) {
+      if (!createIfMissing) return;
+      return;
+    }
+    final next = update(current);
+    _buffer[id] = next;
+    if (state.devices.containsKey(id)) {
+      state = state.copyWith(
+        devices: {...state.devices, id: next},
+      );
+    }
+  }
+
+  /// 把平台异常压成一条短文案，避免把 `UniversalBleException: Code: ...` 直接糊到界面上。
+  String _describeBleError(String error) {
+    if (error.contains('discover')) {
+      return S('服务发现失败', 'Service discovery failed');
+    }
+    final status = RegExp(r'[Ee]rror (\d+)').firstMatch(error)?.group(1);
+    if (status != null) {
+      return S('连接失败(status=$status)', 'Connection failed (status=$status)');
+    }
+    return S('连接失败', 'Connection failed');
+  }
+
+  /// 测试用：直接读缓冲，避免节流影响断言。
+  Map<String, DeviceState> get debugBuffer => Map.unmodifiable(_buffer);
+}
+
+/// 供 UI 读取的 12 位 HEX 原始字节串。
+String rawAdHex(Uint8List bytes) => bytesToHex(bytes);

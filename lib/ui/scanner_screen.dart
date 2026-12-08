@@ -1,0 +1,223 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../l10n/s.dart';
+import '../state/app_controller.dart';
+import '../state/app_state.dart';
+import 'dialogs/move_info_dialog.dart';
+import 'widgets/device_card.dart';
+import 'widgets/filter_panel.dart';
+import 'widgets/status_card.dart';
+
+/// 扫描页：顶栏 + 三种状态卡 + 筛选面板 + 设备列表。
+class ScannerScreen extends ConsumerStatefulWidget {
+  const ScannerScreen({super.key});
+
+  @override
+  ConsumerState<ScannerScreen> createState() => _ScannerScreenState();
+}
+
+class _ScannerScreenState extends ConsumerState<ScannerScreen> {
+  /// 筛选面板是否展开。原版默认收起，切到扫描中时再自动收起一次。
+  bool _showFilter = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final state = ref.watch(appControllerProvider);
+    final controller = ref.read(appControllerProvider.notifier);
+    final scheme = Theme.of(context).colorScheme;
+
+    // 开始扫描时自动收起筛选面板。
+    ref.listen(appControllerProvider.select((s) => s.isScanning), (prev, next) {
+      if (next && _showFilter && mounted) {
+        setState(() => _showFilter = false);
+      }
+    });
+
+    final visible = _visibleDevices(state);
+    final connected =
+        visible.where((d) => d.conn == ConnStatus.connected).toList();
+    final others =
+        visible.where((d) => d.conn != ConnStatus.connected).toList();
+
+    return Scaffold(
+      appBar: AppBar(
+        // Compose 的 M3 TopAppBar 是 64dp，Flutter AppBar 默认 56dp。
+        toolbarHeight: 64,
+        title: Text(
+          'Tag_Config_v1.0',
+          maxLines: 1,
+          softWrap: false,
+          // 必须显式给色：Material 会把 textTheme 各层级染成 onSurface，
+          // 只靠 AppBarTheme.foregroundColor 会被这个非空颜色覆盖掉。
+          style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                fontSize: 19,
+                color: Theme.of(context).colorScheme.onPrimary,
+              ),
+        ),
+        actions: [
+          IconButton(
+            tooltip: S('扫描二维码', 'Scan QR'),
+            icon: const Icon(Icons.qr_code_scanner),
+            onPressed: () {
+              controller.openQrScanner();
+            },
+          ),
+          if (state.isScanning)
+            IconButton(
+              tooltip: 'Stop Scan',
+              icon: const Icon(Icons.stop),
+              onPressed: controller.stopScan,
+            )
+          else
+            IconButton(
+              tooltip: 'Start Scan',
+              icon: const Icon(Icons.refresh),
+              onPressed: () {
+                if (state.permissionGranted) {
+                  controller.startScan();
+                } else {
+                  controller.requestPermissions();
+                }
+              },
+            ),
+        ],
+      ),
+      body: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (!state.bleSupported)
+              const StatusCard(
+                icon: Icons.bluetooth_disabled,
+                title: 'BLE Not Supported',
+                message: 'This device does not support Bluetooth Low Energy.',
+              )
+            else if (!state.bluetoothEnabled)
+              StatusCard(
+                icon: Icons.bluetooth_disabled,
+                title: 'Bluetooth Disabled',
+                message: 'Please enable Bluetooth to scan for devices.',
+                actionLabel: 'Enable',
+                onAction: controller.enableBluetooth,
+              )
+            else if (!state.permissionGranted)
+              StatusCard(
+                icon: Icons.bluetooth,
+                title: 'Permission Required',
+                message: 'Please grant Bluetooth permissions to scan for devices.',
+                actionLabel: 'Enable',
+                onAction: controller.requestPermissions,
+              )
+            else ...[
+              if (state.errorMessage != null)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Text(
+                    state.errorMessage!,
+                    style: Theme.of(context)
+                        .textTheme
+                        .bodySmall
+                        ?.copyWith(color: scheme.error),
+                  ),
+                ),
+              const SizedBox(height: 4),
+              FilterPanel(
+                expanded: _showFilter,
+                deviceCount: visible.length,
+                onToggle: () => setState(() => _showFilter = !_showFilter),
+              ),
+              const SizedBox(height: 6),
+              Expanded(
+                child: state.isScanning && visible.isEmpty
+                    ? _scanningIndicator(context)
+                    : ListView(
+                        padding: EdgeInsets.zero,
+                        children: [
+                          for (final device in connected) ...[
+                            DeviceCard(
+                              key: ValueKey('conn_${device.id}'),
+                              device: device,
+                              expanded: state.expandedDeviceId == device.id,
+                              onTap: () => controller.toggleExpanded(device.id),
+                              onConnect: () => controller.connect(device.id),
+                              onShowMoveInfo: () => _showMoveInfo(context),
+                            ),
+                            Divider(
+                              height: 0.5,
+                              thickness: 0.5,
+                              color: scheme.outlineVariant,
+                            ),
+                          ],
+                          for (final device in others) ...[
+                            DeviceCard(
+                              key: ValueKey('scan_${device.id}'),
+                              device: device,
+                              expanded: state.expandedDeviceId == device.id,
+                              onTap: () => controller.toggleExpanded(device.id),
+                              onConnect: () => controller.connect(device.id),
+                              onShowMoveInfo: () => _showMoveInfo(context),
+                            ),
+                            Divider(
+                              height: 0.5,
+                              thickness: 0.5,
+                              color: scheme.outlineVariant,
+                            ),
+                          ],
+                        ],
+                      ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _scanningIndicator(BuildContext context) {
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const CircularProgressIndicator(),
+          const SizedBox(height: 16),
+          Text(
+            'Scanning for BLE devices...',
+            style: Theme.of(context).textTheme.bodyMedium,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showMoveInfo(BuildContext context) {
+    return showDialog<void>(
+      context: context,
+      builder: (_) => const MoveInfoDialog(),
+    );
+  }
+
+  /// 与原版一致的列表过滤：MAC（忽略冒号、大小写）+ Major + Minor。
+  ///
+  /// RSSI 不在这里过滤——它已经在 ViewModel 侧决定设备是否进入列表。
+  List<DeviceState> _visibleDevices(AppState state) {
+    final filter = state.filterText.trim().replaceAll(':', '').toUpperCase();
+    final major = int.tryParse(state.majorFilter);
+    final minor = int.tryParse(state.minorFilter);
+
+    final result = <DeviceState>[];
+    for (final id in state.order) {
+      final device = state.devices[id];
+      if (device == null) continue;
+      if (filter.isNotEmpty) {
+        final address = device.id.replaceAll(':', '').toUpperCase();
+        if (!address.contains(filter)) continue;
+      }
+      if (major != null && device.sensorData?.major != major) continue;
+      if (minor != null && device.sensorData?.minor != minor) continue;
+      result.add(device);
+    }
+    return result;
+  }
+}

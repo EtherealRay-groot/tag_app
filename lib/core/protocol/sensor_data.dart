@@ -1,0 +1,235 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+/// 从广播包里解析出的 BP2001 遥测数据。
+///
+/// 字段与默认值逐条对应原 `BluetoothLeViewModel.kt:1407-1449`。
+class SensorData {
+  /// 广播间隔编码（1~16），单位 100ms。
+  final int intervalCode;
+
+  /// 发射功率 dBm（有符号；0 时回退到 AD 0x0A）。
+  final int txPowerLevel;
+
+  /// 电池电压，单位 mV，大端解析。
+  final int battery;
+
+  /// 12 位大写 HEX，无分隔符。
+  final String macAddress;
+
+  /// iBeacon UUID，32 位大写 HEX。
+  final String uuidHex;
+
+  final int major;
+  final int minor;
+
+  /// 复合状态字节 bit1。
+  final bool isMoving;
+
+  /// 复合状态字节 bit0：拆卸/SOS。
+  final bool isButtonPressed;
+
+  const SensorData({
+    this.intervalCode = 5,
+    this.txPowerLevel = 0,
+    this.battery = 0,
+    this.macAddress = '',
+    this.uuidHex = '',
+    this.major = 0,
+    this.minor = 0,
+    this.isMoving = false,
+    this.isButtonPressed = false,
+  });
+
+  /// 电池电压（伏），用于设备卡显示。
+  double get batteryVolts => battery / 1000.0;
+
+  SensorData copyWith({
+    int? intervalCode,
+    int? txPowerLevel,
+    int? battery,
+    String? macAddress,
+    String? uuidHex,
+    int? major,
+    int? minor,
+    bool? isMoving,
+    bool? isButtonPressed,
+  }) {
+    return SensorData(
+      intervalCode: intervalCode ?? this.intervalCode,
+      txPowerLevel: txPowerLevel ?? this.txPowerLevel,
+      battery: battery ?? this.battery,
+      macAddress: macAddress ?? this.macAddress,
+      uuidHex: uuidHex ?? this.uuidHex,
+      major: major ?? this.major,
+      minor: minor ?? this.minor,
+      isMoving: isMoving ?? this.isMoving,
+      isButtonPressed: isButtonPressed ?? this.isButtonPressed,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is SensorData &&
+        other.intervalCode == intervalCode &&
+        other.txPowerLevel == txPowerLevel &&
+        other.battery == battery &&
+        other.macAddress == macAddress &&
+        other.uuidHex == uuidHex &&
+        other.major == major &&
+        other.minor == minor &&
+        other.isMoving == isMoving &&
+        other.isButtonPressed == isButtonPressed;
+  }
+
+  @override
+  int get hashCode => Object.hash(intervalCode, txPowerLevel, battery, macAddress,
+      uuidHex, major, minor, isMoving, isButtonPressed);
+}
+
+/// 一条 AD 结构（长度字节已剥离）。
+class AdStructure {
+  /// AD Type。
+  final int type;
+
+  /// value 部分（不含长度字节与 type 字节）。
+  final Uint8List value;
+
+  const AdStructure(this.type, this.value);
+
+  @override
+  String toString() => 'AdStructure(0x${type.toRadixString(16)}, $value)';
+}
+
+/// 单字节按有符号解释（等价 Kotlin `Byte.toInt()`）。
+int toInt8(int v) => v >= 128 ? v - 256 : v;
+
+/// 字节序列转大写 HEX。
+String bytesToHex(List<int> bytes) {
+  final sb = StringBuffer();
+  for (final b in bytes) {
+    sb.write((b & 0xFF).toRadixString(16).toUpperCase().padLeft(2, '0'));
+  }
+  return sb.toString();
+}
+
+/// 遍历广播字节里的全部 AD 结构。
+///
+/// 规则照抄原 `parseAdStructures`（`BluetoothLeViewModel.kt:241-254`）：
+/// 长度字节为 0 或越界即停止；`i += length + 1`。
+List<AdStructure> parseAdStructures(List<int> bytes) {
+  final result = <AdStructure>[];
+  var i = 0;
+  while (i < bytes.length) {
+    final length = bytes[i] & 0xFF;
+    if (length == 0 || i + length + 1 > bytes.length) break;
+    final type = bytes[i + 1] & 0xFF;
+    final value = Uint8List.fromList(bytes.sublist(i + 2, i + length + 1));
+    result.add(AdStructure(type, value));
+    i += length + 1;
+  }
+  return result;
+}
+
+/// BP2001 识别：存在 AD 0x16，值长度 ≥ 12 且前两字节为 `4C 4B`。
+///
+/// 这是唯一的准入判据——不认 0xFF、不认 Company ID、不认设备名。
+bool hasBp2001ServiceData(List<AdStructure> structures) {
+  for (final s in structures) {
+    if (s.type == 0x16 &&
+        s.value.length >= 12 &&
+        s.value[0] == 0x4C &&
+        s.value[1] == 0x4B) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// 解析广播遥测；不含合法 0x16 服务数据时返回 null。
+SensorData? parseSensorData(List<AdStructure> structures) {
+  var intervalCode = 5;
+  var txPowerLevel = 0;
+  var battery = 0;
+  var macAddress = '';
+  var uuidHex = '';
+  var major = 0;
+  var minor = 0;
+  var isMoving = false;
+  var isButtonPressed = false;
+  var identified = false;
+
+  // AD 0x0A（Tx Power Level）作为 0x16 里功率为 0 时的兜底。
+  var adTxPower = 0;
+
+  for (final s in structures) {
+    switch (s.type) {
+      case 0x0A:
+        if (s.value.isNotEmpty) adTxPower = toInt8(s.value[0]);
+        break;
+      case 0x16:
+        if (s.value.length >= 12 &&
+            s.value[0] == 0x4C &&
+            s.value[1] == 0x4B) {
+          identified = true;
+          // 电池电压：大端，高字节在偏移 2。
+          battery = (s.value[2] & 0xFF) << 8 | (s.value[3] & 0xFF);
+          intervalCode = s.value[4] & 0xFF;
+          // 功率保留符号，与原实现一致。
+          txPowerLevel = toInt8(s.value[5]);
+          macAddress = bytesToHex(s.value.sublist(6, 12));
+        }
+        break;
+      case 0xFF:
+        final v = s.value;
+        if (v.length >= 24) {
+          uuidHex = bytesToHex(v.sublist(4, 20));
+          major = (v[20] & 0xFF) << 8 | (v[21] & 0xFF);
+          minor = (v[22] & 0xFF) << 8 | (v[23] & 0xFF);
+          if (v.length >= 25) {
+            // 该字节不是 RSSI：bit7-2 电量、bit1 运动、bit0 按键。
+            final status = v[24] & 0xFF;
+            isMoving = (status & 0x02) != 0;
+            isButtonPressed = (status & 0x01) != 0;
+          }
+        }
+        break;
+    }
+  }
+
+  if (!identified) return null;
+
+  return SensorData(
+    intervalCode: intervalCode,
+    txPowerLevel: txPowerLevel != 0 ? txPowerLevel : adTxPower,
+    battery: battery,
+    macAddress: macAddress,
+    uuidHex: uuidHex,
+    major: major,
+    minor: minor,
+    isMoving: isMoving,
+    isButtonPressed: isButtonPressed,
+  );
+}
+
+/// 从 AD 0x08 / 0x09 里兜底解析设备名。
+///
+/// 解析失败、空串一律返回 null（调用方再回退到 "Unknown"）。
+String? deviceNameFromAd(List<AdStructure> structures) {
+  for (final s in structures) {
+    if (s.type != 0x08 && s.type != 0x09) continue;
+    if (s.value.isEmpty) continue;
+    final name = utf8.decode(s.value, allowMalformed: true).trim();
+    if (name.isNotEmpty) return name;
+  }
+  return null;
+}
+
+/// AD 0x0A 的发射功率（有符号）。
+int? txPowerFromAd(List<AdStructure> structures) {
+  for (final s in structures) {
+    if (s.type == 0x0A && s.value.isNotEmpty) return toInt8(s.value[0]);
+  }
+  return null;
+}
