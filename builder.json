@@ -1,0 +1,40 @@
+{
+  "project": "TagConfig",
+  "platform": "ios",
+  "github": {
+    "owner": "EtherealRay-groot",
+    "repo": "tag_app"
+  },
+  "provider": "github",
+  "codemagic": {},
+  "bitrise": {},
+  "ios": {
+    "path": "ios",
+    "scheme": "Runner",
+    "bundleId": "com.kunlunlink.tagconfig",
+    "configuration": "Release"
+  },
+  "flutter": {
+    "version": "3.47.9",
+    "watch": {
+      "dirs": [
+        "lib"
+      ],
+      "patterns": [
+        ".dart"
+      ],
+      "ignore": [
+        ".g.dart",
+        ".freezed.dart"
+      ]
+    }
+  },
+  "reactNative": {},
+  "kmp": {},
+  "mobai": {},
+  "profiles": {
+    "store": {
+      "distribution": "store"
+    }
+  }
+}
