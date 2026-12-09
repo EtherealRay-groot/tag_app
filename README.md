@@ -65,8 +65,18 @@ docs/superpowers/plans/          实施计划
 
 ## 状态
 
-- Android：`flutter analyze` 零 issue，61 个单测通过，debug APK 可构建。
+- Android：`flutter analyze` 零 issue，76 个测试通过，debug APK 可构建。
 - 真机（vivo V2072A / Android 13）已验证：扫描 100+ 台 BP2001、连接（含 3 次重试）、
   密码验证、详情页参数回显、写参数（`✅ 修改成功`）、返回断开、二维码叠加层。
   截图：`docs/refactor/screenshot-*.png`。
-- iOS：工程与权限配置就绪，无 Mac，真机未验收。
+- iOS：套装 ID `com.kunlunlink.tagconfig`，store 证书 + 描述文件已就绪；
+  云端 Actions 无签名编译已通过（analyze / test / xcodebuild 全绿），
+  签名包走 TestFlight，流程见 [docs/ios-testflight.md](docs/ios-testflight.md)。真机待验收。
+
+### iOS 专项处理
+
+- **MAC 只能从广播取**：iOS 的 `deviceId` 是 CBPeripheral UUID，平台不给 MAC。
+  MAC 从 AD 0x16 字节 6-11 解析（`DeviceState.mac`），列表与详情页用
+  `displayAddress` 显示，筛选也按它匹配——否则手输 / 扫码的 MAC 在 iOS 上一台都筛不出。
+- **筛选面板常驻**：面板默认展开；扫描中的转圈只占列表区域，不再替换整个 body。
+  早期版本一进页面收起、点扫描又自动收起，导致扫描时筛选条件完全不可见。

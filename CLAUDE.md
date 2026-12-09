@@ -99,10 +99,24 @@ lib/ui/                           扫描页、详情页、二维码、弹窗、�
 
 ## 状态
 
-- Android：analyze 零 issue、61 单测通过、debug APK 构建成功。
+- Android：analyze 零 issue、76 个测试通过、debug APK 构建成功。
 - 真机（vivo V2072A / Android 13）已验收：扫描、连接、密码、参数写入、返回、二维码叠加层。
   截图见 `docs/refactor/screenshot-*.png`。
-- iOS：`ios/` 工程、Info.plist 权限已就绪，无 Mac 未验收。
+- iOS：套装 ID `com.kunlunlink.tagconfig`，store 证书 / 描述文件 / 4 个 Actions secrets 已就绪；
+  云端无签名编译通过（analyze / test / xcodebuild 全绿）。流程见 `docs/ios-testflight.md`。
+
+## iOS 平台注意事项（改 BLE/UI 前先看）
+
+1. **`deviceId` 在 iOS 是 CBPeripheral UUID，不是 MAC**。真实 MAC 只能从广播
+   AD `0x16` 字节 6-11 解析（`bp2001MacBytes` / `formatMac` → `DeviceState.mac`）。
+   - 展示、筛选一律用 `DeviceState.displayAddress`（优先 `mac`，退回 `id`）；
+     **不要**再用 `device.id` 当 MAC 显示或做 MAC 匹配——iOS 上一台都匹配不上。
+   - 连接仍然只用 `id`，禁止解析成 MAC。
+2. **扫描时筛选面板必须常驻**。面板默认展开；扫描中的转圈只能占列表区域，
+   不能 `return` 掉整个 body（早期写法会让面板在扫描期间完全消失）。
+   回归测试：`test/ui/scanner_filter_panel_test.dart`。
+3. CI 的 `flutter analyze` 对 warning 也判失败。改完测试文件后跑
+   `flutter analyze lib test` 复核，别只看 `flutter analyze`（本机会吃缓存）。
 
 ## 真机实测结论（改代码前先看）
 
