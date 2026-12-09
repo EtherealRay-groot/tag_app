@@ -136,6 +136,18 @@ D:\Flutter\tools\builder.exe ios submit --testflight --group "内部测试" --no
 | `ITSAppUsesNonExemptEncryption=false` | 自动回答出口合规，省一步 |
 
 App 图标 `Icon-App-1024x1024@1x.png` 是 RGB 无 alpha（已核对），不会触发 `ITMS-90717`。
+图标由 `assets/icon/app_icon_1024.png`（1024 满版母图）分发而来，换图标只需：
+
+```powershell
+# 1. 把新图放到 assets/icon/app_icon_source.png（可以是圆角展示图，脚本会重建成满版）
+# 2. 生成方形满版 1024 母图（去掉白角/圆角，转 RGB）
+python scripts\build_app_icon.py
+# 3. 分发到 iOS 全部尺寸与 Android 各密度
+python scripts\generate_app_icons.py
+```
+
+> 注意：App Store 图标必须是**满版、不透明、无自带圆角**的正方形。
+> 带白底圆角的展示图直接上传会被拒，或装上手机后被 iOS 二次裁圆角露出白边。
 
 ## iOS 与 Android 的关键差异（已在本项目处理）
 
