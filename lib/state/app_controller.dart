@@ -187,7 +187,9 @@ class AppController extends Notifier<AppState> {
   }
 
   void _onScanResult(BleScanResult result) {
-    final structures = parseAdStructures(result.rawAd);
+    // 与原版一致：先裁掉尾部 0x00 填充再解析（BleScannerScreen.kt:836-846）。
+    final trimmed = trimTrailingZeros(result.rawAd);
+    final structures = parseAdStructures(trimmed);
     // 唯一准入判据：AD 0x16 且 4C 4B。没有 Scan Response 就不显示。
     if (!hasBp2001ServiceData(structures)) return;
 

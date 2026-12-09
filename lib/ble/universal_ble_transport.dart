@@ -141,6 +141,17 @@ class UniversalBleTransport implements BleTransport {
   /// 把 universal_ble 的解析结果还原成 AD 结构字节序列。
   ///
   /// 协议层（`core/protocol`）只认原始 AD 字节，这样断言的单测向量与真机行为一致。
+  ///
+  /// **注意**：universal_ble 只向上层暴露 `serviceData` / `manufacturerDataList` /
+  /// `name` 三类解析结果，**不暴露原始 scanRecord**，也没有 Flags（0x01）与
+  /// Tx Power（0x0A）字段。因此这里只能还原它给得了的段：
+  /// - `0x16` Service Data：补回 16 位 UUID 的两字节；
+  /// - `0xFF` Manufacturer Data：补回 company id；
+  /// - `0x09` Complete Local Name：名称的 UTF-8 字节。
+  ///
+  /// 原版 Android 的「原始数据」直接打印 `ScanResult.scanRecord.bytes`，
+  /// 因此会多出 `01`/`0A` 两段。这里是**平台能力限制**，不是解析 bug；
+  /// 详见 `docs/refactor/01-protocol.md`。
   Uint8List _buildRawAd(ub.BleDevice device) {
     final out = <int>[];
 

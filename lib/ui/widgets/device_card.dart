@@ -76,19 +76,28 @@ class DeviceCard extends StatelessWidget {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(
-                      // 显示广播里解析出的 MAC（显示层统一大写）；iOS 的 deviceId
-                      // 是 CBPeripheral UUID，只有广播 0x16 里才有真实 MAC。
-                      // 拿不到时才退回平台 id。连接仍用原始 device.id。
-                      device.displayAddress.toUpperCase(),
-                      style: theme.textTheme.bodySmall
-                          ?.copyWith(color: scheme.onSurfaceVariant),
-                    ),
-                    if (device.scanIntervalMs > 0)
-                      Text(
-                        'Δ${device.scanIntervalMs}ms',
+                    Expanded(
+                      child: Text(
+                        // 显示广播里解析出的 MAC（显示层统一大写）；iOS 的 deviceId
+                        // 是 CBPeripheral UUID，只有广播 0x16 里才有真实 MAC。
+                        // 拿不到时才退回平台 id。连接仍用原始 device.id。
+                        // 用 Expanded + 省略号：iOS 退回 UUID 时有 36 个字符，
+                        // 会在窄屏上顶爆这一行。
+                        device.displayAddress.toUpperCase(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodySmall
                             ?.copyWith(color: scheme.onSurfaceVariant),
+                      ),
+                    ),
+                    if (device.scanIntervalMs > 0)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 8),
+                        child: Text(
+                          'Δ${device.scanIntervalMs}ms',
+                          style: theme.textTheme.bodySmall
+                              ?.copyWith(color: scheme.onSurfaceVariant),
+                        ),
                       ),
                   ],
                 ),
@@ -264,43 +273,69 @@ class DeviceCard extends StatelessWidget {
           if (structures.isNotEmpty) ...[
             const SizedBox(height: 8),
             _dividerText(context, 'AD Structures'),
-            Divider(height: 1, thickness: 1, color: scheme.outline),
-            Row(
-              children: [
-                Expanded(flex: 12, child: _thCell(context, 'Len')),
-                Expanded(flex: 25, child: _thCell(context, 'Type')),
-                Expanded(flex: 63, child: _thCell(context, 'Value')),
-              ],
-            ),
-            Divider(height: 1, thickness: 1, color: scheme.outline),
-            for (var i = 0; i < structures.length; i++) ...[
-              if (i > 0)
-                Divider(
-                    height: 0.5, thickness: 0.5, color: scheme.outlineVariant),
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 2),
-                child: Row(
+            // Len/Type 用「实测文本宽度」定宽，Value 占剩余并换行。
+            // 不用 Expanded 比例：比例换算到绝对宽度会随屏宽变化，
+            // 320dp 小屏上 Len 会窄到放不下 "0x12"，
+            // 于是 Len 与 Type 挤成 "0x120x16"（本次修复的 bug）。
+            Builder(
+              builder: (context) {
+                final style = _monoStyle(context);
+                final lenW = _measureTextWidth(context, style, '0x1A');
+                final typeW = _measureTextWidth(context, style, '0xFF');
+                return Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Expanded(
-                      flex: 12,
-                      child: Text(_hex2(structures[i].value.length + 1),
-                          style: _monoStyle(context)),
+                    Divider(height: 1, thickness: 1, color: scheme.outline),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SizedBox(width: lenW, child: _thCell(context, 'Len')),
+                        SizedBox(width: typeW, child: _thCell(context, 'Type')),
+                        Expanded(child: _thCell(context, 'Value')),
+                      ],
                     ),
-                    Expanded(
-                      flex: 25,
-                      child: Text(_hex2(structures[i].type),
-                          style: _monoStyle(context)),
-                    ),
-                    Expanded(
-                      flex: 63,
-                      child: Text(_hexBytes(structures[i].value),
-                          style: _monoStyle(context)),
-                    ),
+                    Divider(height: 1, thickness: 1, color: scheme.outline),
+                    for (var i = 0; i < structures.length; i++) ...[
+                      if (i > 0)
+                        Divider(
+                            height: 0.5,
+                            thickness: 0.5,
+                            color: scheme.outlineVariant),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            SizedBox(
+                              width: lenW,
+                              child: Text(
+                                _hex2(structures[i].value.length + 1),
+                                style: style,
+                                softWrap: false,
+                              ),
+                            ),
+                            SizedBox(
+                              width: typeW,
+                              child: Text(
+                                _hex2(structures[i].type),
+                                style: style,
+                                softWrap: false,
+                              ),
+                            ),
+                            Expanded(
+                              child: Text(
+                                _hexBytes(structures[i].value),
+                                style: style,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ],
-                ),
-              ),
-            ],
+                );
+              },
+            ),
           ],
         ],
       ),
@@ -337,6 +372,24 @@ class DeviceCard extends StatelessWidget {
       ?.copyWith(fontFamily: 'monospace');
 
   String _hex2(int v) => '0x${v.toRadixString(16).toUpperCase().padLeft(2, '0')}';
+
+  /// 用真实字体量出文本宽度，并留一点余量给不同字体/字号。
+  ///
+  /// 等宽体在 Web/桌面与移动端的字宽不一致，写死像素值容易在小屏上溢出，
+  /// 因此按实际排版结果定列宽。
+  double _measureTextWidth(
+      BuildContext context, TextStyle? style, String sample) {
+    final painter = TextPainter(
+      text: TextSpan(text: sample, style: style),
+      textDirection: TextDirection.ltr,
+      textScaler: MediaQuery.textScalerOf(context),
+      maxLines: 1,
+    )..layout();
+    final w = painter.maxIntrinsicWidth;
+    painter.dispose();
+    // 12dp 余量：容纳字距差异与用户放大字号的情况
+    return w.ceilToDouble() + 12;
+  }
 
   String _hexBytes(List<int> bytes) =>
       bytes.map((b) => (b & 0xFF).toRadixString(16).toUpperCase().padLeft(2, '0')).join(' ');

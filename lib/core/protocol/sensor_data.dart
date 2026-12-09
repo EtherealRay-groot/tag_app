@@ -133,6 +133,20 @@ String bytesToHex(List<int> bytes) {
   return sb.toString();
 }
 
+/// 去掉尾部的 `0x00` 填充。
+///
+/// 原版在解析与展示前都会先裁掉尾部 0x00
+/// （`BleScannerScreen.kt:836-846`：先 `copyOf(end)` 再 `parseAdStructures`）。
+/// 本工程的重建广播不带填充，但保留这一步是为了与原文口径一致、
+/// 并且在将来能拿到平台原始 scanRecord 时行为不变。
+List<int> trimTrailingZeros(List<int> bytes) {
+  var end = bytes.length;
+  while (end > 0 && (bytes[end - 1] & 0xFF) == 0) {
+    end--;
+  }
+  return bytes.sublist(0, end);
+}
+
 /// 遍历广播字节里的全部 AD 结构。
 ///
 /// 规则照抄原 `parseAdStructures`（`BluetoothLeViewModel.kt:241-254`）：
