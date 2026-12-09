@@ -56,3 +56,6 @@ Builder-*
 
 # DSH 沙箱权限修复报告（含本机路径与 SID，不入库）
 /.dsh-acl-report/
+
+# Android Gradle ģ�鹹������
+/android/build/
