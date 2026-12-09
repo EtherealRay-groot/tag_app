@@ -46,3 +46,13 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# ios-builder 本地产物：下载的 IPA 与签名材料，绝不入库
+/dist/
+ios-signing*
+*.p12
+*.mobileprovision
+Builder-*
+
+# DSH 沙箱权限修复报告（含本机路径与 SID，不入库）
+/.dsh-acl-report/

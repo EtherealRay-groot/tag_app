@@ -92,6 +92,14 @@ class DeviceState {
   /// 广播遥测；不含合法 0x16 时为 null（这类设备不会被加入列表）。
   final SensorData? sensorData;
 
+  /// 广播 AD 0x16 字节 6-11 解析出的设备 MAC（12 位大写 HEX，无冒号）。
+  ///
+  /// - Android：平台 `id` 本身就是 MAC，两者一致；
+  /// - iOS：`id` 是 CBPeripheral UUID，**只有这里能拿到真实 MAC**。
+  ///
+  /// 仅用于展示与筛选，连接仍然只用 [id]。
+  final String mac;
+
   final ConnStatus conn;
   final bool authenticated;
   final DeviceDetail detail;
@@ -110,12 +118,18 @@ class DeviceState {
     required this.rawAd,
     required this.adStructures,
     this.sensorData,
+    this.mac = '',
     this.conn = ConnStatus.disconnected,
     this.authenticated = false,
     this.detail = const DeviceDetail(),
     this.paramsLoaded = false,
     this.firmware = '',
   });
+
+  /// 列表/详情页展示用的地址：优先广播里的 MAC，拿不到才退回平台 [id]。
+  ///
+  /// iOS 的 [id] 是 UUID，直接显示会很难看；Android 两者一致，行为不变。
+  String get displayAddress => mac.isNotEmpty ? mac : id;
 
   DeviceState copyWith({
     String? name,
@@ -125,6 +139,7 @@ class DeviceState {
     Uint8List? rawAd,
     List<AdStructure>? adStructures,
     SensorData? sensorData,
+    String? mac,
     ConnStatus? conn,
     bool? authenticated,
     DeviceDetail? detail,
@@ -140,6 +155,7 @@ class DeviceState {
       rawAd: rawAd ?? this.rawAd,
       adStructures: adStructures ?? this.adStructures,
       sensorData: sensorData ?? this.sensorData,
+      mac: mac ?? this.mac,
       conn: conn ?? this.conn,
       authenticated: authenticated ?? this.authenticated,
       detail: detail ?? this.detail,

@@ -210,6 +210,11 @@ class AppController extends Notifier<AppState> {
       rawAd: result.rawAd,
       adStructures: structures,
       sensorData: sensor,
+      // iOS 拿不到平台 MAC（deviceId 是 UUID），真实地址只能来自广播 AD 0x16。
+      // 某包缺这一字段时保留上一包解析出的值，避免列表地址来回跳。
+      mac: (sensor != null && sensor.macAddress.isNotEmpty)
+          ? sensor.macAddress
+          : (prev?.mac ?? ''),
       conn: prev?.conn ?? ConnStatus.disconnected,
       authenticated: prev?.authenticated ?? false,
       detail: prev?.detail ?? const DeviceDetail(),
@@ -572,7 +577,8 @@ class AppController extends Notifier<AppState> {
     final s = dev.sensorData;
 
     final detail = dev.detail.copyWith(
-      mac: (s != null && s.macAddress.isNotEmpty) ? s.macAddress : id,
+      // 广播里解析出的 MAC 优先；iOS 的 id 是 UUID，不能当 MAC 显示。
+      mac: dev.displayAddress,
       name: dev.name,
       uuid: s?.uuidHex ?? '',
       major: s?.major ?? 0,

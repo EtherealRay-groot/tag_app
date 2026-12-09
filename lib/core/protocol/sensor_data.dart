@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'ble_ids.dart';
+
 /// 从广播包里解析出的 BP2001 遥测数据。
 ///
 /// 字段与默认值逐条对应原 `BluetoothLeViewModel.kt:1407-1449`。
@@ -105,6 +107,23 @@ class AdStructure {
 /// 单字节按有符号解释（等价 Kotlin `Byte.toInt()`）。
 int toInt8(int v) => v >= 128 ? v - 256 : v;
 
+/// 从 AD 0x16 的 value 里取 MAC 的 6 个字节（偏移 6..11）；不合法返回 null。
+///
+/// 判据与 [hasBp2001ServiceData] 一致。单独抽出来是为了让 iOS 侧能判断
+/// 广播里到底有没有 MAC（iOS 永远拿不到平台 MAC，只能靠这里）。
+List<int>? bp2001MacBytes(List<int> serviceDataValue) {
+  if (serviceDataValue.length < bp2001ServiceDataMinLength) return null;
+  if (serviceDataValue[0] != bp2001ServiceDataByte0) return null;
+  if (serviceDataValue[1] != bp2001ServiceDataByte1) return null;
+  return serviceDataValue.sublist(6, 12);
+}
+
+/// 6 字节 MAC → 12 位大写 HEX（无分隔符），用于比较/匹配。
+///
+/// iOS 的 `deviceId` 是 CBPeripheral UUID，不含 MAC，因此**必须**走这条路径；
+/// Android 上则与平台 MAC 一致，两边显示与筛选行为统一。
+String formatMac(List<int> bytes) => bytesToHex(bytes);
+
 /// 字节序列转大写 HEX。
 String bytesToHex(List<int> bytes) {
   final sb = StringBuffer();
@@ -178,7 +197,8 @@ SensorData? parseSensorData(List<AdStructure> structures) {
           intervalCode = s.value[4] & 0xFF;
           // 功率保留符号，与原实现一致。
           txPowerLevel = toInt8(s.value[5]);
-          macAddress = bytesToHex(s.value.sublist(6, 12));
+          // MAC 是显示序（`F0 C8 90 02 10 9B` → `F0C89002109B`）。
+          macAddress = formatMac(bp2001MacBytes(s.value)!);
         }
         break;
       case 0xFF:

@@ -18,8 +18,12 @@ class ScannerScreen extends ConsumerStatefulWidget {
 }
 
 class _ScannerScreenState extends ConsumerState<ScannerScreen> {
-  /// 筛选面板是否展开。原版默认收起，切到扫描中时再自动收起一次。
-  bool _showFilter = false;
+  /// 筛选面板是否展开。
+  ///
+  /// 默认**展开**：一进页面 / 一点扫描就能看到四个筛选条件。
+  /// 早期版本默认收起，又在开始扫描时自动收起一次，结果扫描过程中
+  /// 面板整个不可见（复现的 bug）。
+  bool _showFilter = true;
 
   @override
   Widget build(BuildContext context) {
@@ -27,10 +31,10 @@ class _ScannerScreenState extends ConsumerState<ScannerScreen> {
     final controller = ref.read(appControllerProvider.notifier);
     final scheme = Theme.of(context).colorScheme;
 
-    // 开始扫描时自动收起筛选面板。
-    ref.listen(appControllerProvider.select((s) => s.isScanning), (prev, next) {
-      if (next && _showFilter && mounted) {
-        setState(() => _showFilter = false);
+    // 扫码回填后把面板展开，确保用户看得到被填进去的 MAC 与筛选结果。
+    ref.listen(appControllerProvider.select((s) => s.filterText), (prev, next) {
+      if (next.isNotEmpty && next != prev && !_showFilter && mounted) {
+        setState(() => _showFilter = true);
       }
     });
 
@@ -39,6 +43,10 @@ class _ScannerScreenState extends ConsumerState<ScannerScreen> {
         visible.where((d) => d.conn == ConnStatus.connected).toList();
     final others =
         visible.where((d) => d.conn != ConnStatus.connected).toList();
+
+    // 扫描中且一台都没扫到（或都被筛掉）时，只在**列表区域**显示转圈。
+    // 以前这里替换的是整个 body，筛选面板会一起被顶掉。
+    final scanningEmpty = state.isScanning && visible.isEmpty;
 
     return Scaffold(
       appBar: AppBar(
@@ -130,7 +138,7 @@ class _ScannerScreenState extends ConsumerState<ScannerScreen> {
               ),
               const SizedBox(height: 6),
               Expanded(
-                child: state.isScanning && visible.isEmpty
+                child: scanningEmpty
                     ? _scanningIndicator(context)
                     : ListView(
                         padding: EdgeInsets.zero,
@@ -200,6 +208,10 @@ class _ScannerScreenState extends ConsumerState<ScannerScreen> {
 
   /// 与原版一致的列表过滤：MAC（忽略冒号、大小写）+ Major + Minor。
   ///
+  /// MAC 一定要匹配**广播里解析出的 MAC**而不是 [DeviceState.id]：
+  /// iOS 的 id 是 CBPeripheral UUID，拿它做包含匹配永远匹配不上，
+  /// 手输 / 扫码得到的 MAC 会一台设备都筛不出来。
+  ///
   /// RSSI 不在这里过滤——它已经在 ViewModel 侧决定设备是否进入列表。
   List<DeviceState> _visibleDevices(AppState state) {
     final filter = state.filterText.trim().replaceAll(':', '').toUpperCase();
@@ -211,7 +223,7 @@ class _ScannerScreenState extends ConsumerState<ScannerScreen> {
       final device = state.devices[id];
       if (device == null) continue;
       if (filter.isNotEmpty) {
-        final address = device.id.replaceAll(':', '').toUpperCase();
+        final address = device.displayAddress.replaceAll(':', '').toUpperCase();
         if (!address.contains(filter)) continue;
       }
       if (major != null && device.sensorData?.major != major) continue;

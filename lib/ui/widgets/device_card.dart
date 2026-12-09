@@ -77,9 +77,10 @@ class DeviceCard extends StatelessWidget {
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Text(
-                      // 原版显示 Android 的 device.address（大写带冒号）；
-                      // universal_ble 给的是小写，这里只做展示层大写，连接仍用小写 id。
-                      device.id.toUpperCase(),
+                      // 显示广播里解析出的 MAC（显示层统一大写）；iOS 的 deviceId
+                      // 是 CBPeripheral UUID，只有广播 0x16 里才有真实 MAC。
+                      // 拿不到时才退回平台 id。连接仍用原始 device.id。
+                      device.displayAddress.toUpperCase(),
                       style: theme.textTheme.bodySmall
                           ?.copyWith(color: scheme.onSurfaceVariant),
                     ),
