@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:universal_ble/universal_ble.dart' as ub;
 
 import '../core/protocol/timings.dart';
@@ -142,16 +143,16 @@ class UniversalBleTransport implements BleTransport {
   ///
   /// 协议层（`core/protocol`）只认原始 AD 字节，这样断言的单测向量与真机行为一致。
   ///
-  /// **注意**：universal_ble 只向上层暴露 `serviceData` / `manufacturerDataList` /
-  /// `name` 三类解析结果，**不暴露原始 scanRecord**，也没有 Flags（0x01）与
-  /// Tx Power（0x0A）字段。因此这里只能还原它给得了的段：
-  /// - `0x16` Service Data：补回 16 位 UUID 的两字节；
-  /// - `0xFF` Manufacturer Data：补回 company id；
-  /// - `0x09` Complete Local Name：名称的 UTF-8 字节。
+  /// **顺序与 nRF Connect 对齐**：`0x01(Flags)` → `0xFF(iBeacon)` →
+  /// `0x16(Service Data)` → `0x09(Name)`。之前是 `16 → FF → 09`，导致
+  /// 「原始数据」那串 HEX 与 nRF 对不上，排查时容易误以为是解析错误。
   ///
-  /// 原版 Android 的「原始数据」直接打印 `ScanResult.scanRecord.bytes`，
-  /// 因此会多出 `01`/`0A` 两段。这里是**平台能力限制**，不是解析 bug；
-  /// 详见 `docs/refactor/01-protocol.md`。
+  /// **能力限制**：universal_ble 只向上层暴露 `serviceData` /
+  /// `manufacturerDataList` / `name` / `connectable`，**不暴露原始 scanRecord**。
+  /// 因此：
+  /// - `0x01` Flags 只能由 `connectable` 反推（nRF 实测该段恒为 `02 01 06`），
+  ///   `connectable` 为 null/false 时不编造，宁缺勿错；
+  /// - Tx Power（`0x0A`）本机设备不广播，也不还原。
   Uint8List _buildRawAd(ub.BleDevice device) {
     final out = <int>[];
 
@@ -163,19 +164,26 @@ class UniversalBleTransport implements BleTransport {
         ..addAll(value);
     }
 
-    // Service Data（AD 0x16）：universal_ble 的 value 不含 UUID 两字节，补回去。
+    // 1) Flags（AD 0x01）：设备可连接 + 不支持 BR/EDR → `06`。
+    //    nRF Connect 抓到的 BP2001 广播恒为 `02 01 06`；
+    //    connectable 为 null（老系统/部分平台）时无法确定，直接省略。
+    if (device.connectable == true) {
+      addAd(0x01, [0x06]);
+    }
+
+    // 2) Manufacturer Data（AD 0xFF）：company id 是小端，还原成原始两字节。
+    for (final m in device.manufacturerDataList) {
+      addAd(0xFF, [m.companyId & 0xFF, (m.companyId >> 8) & 0xFF, ...m.payload]);
+    }
+
+    // 3) Service Data（AD 0x16）：universal_ble 的 value 不含 UUID 两字节，补回去。
     for (final entry in device.serviceData.entries) {
       final uuidBytes = _uuid16LeBytes(entry.key);
       if (uuidBytes == null) continue;
       addAd(0x16, [...uuidBytes, ...entry.value]);
     }
 
-    // Manufacturer Data（AD 0xFF）：company id 是小端，还原成原始两字节。
-    for (final m in device.manufacturerDataList) {
-      addAd(0xFF, [m.companyId & 0xFF, (m.companyId >> 8) & 0xFF, ...m.payload]);
-    }
-
-    // 本地名（AD 0x09）：系统未解析出名称时，协议层还能从原始字节兜底。
+    // 4) 本地名（AD 0x09）：系统未解析出名称时，协议层还能从原始字节兜底。
     final name = device.name;
     if (name != null && name.isNotEmpty) {
       addAd(0x09, utf8.encode(name));
@@ -183,6 +191,10 @@ class UniversalBleTransport implements BleTransport {
 
     return Uint8List.fromList(out);
   }
+
+  /// 仅供测试：暴露 AD 重建逻辑，用于断言「与 nRF Connect 一致」。
+  @visibleForTesting
+  Uint8List debugBuildRawAd(ub.BleDevice device) => _buildRawAd(device);
 
   /// 128 位 UUID → 16 位的小端两字节（例如 `...4b4c...` → `4C 4B`）。
   ///

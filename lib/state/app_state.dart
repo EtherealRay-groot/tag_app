@@ -131,6 +131,18 @@ class DeviceState {
   /// iOS 的 [id] 是 UUID，直接显示会很难看；Android 两者一致，行为不变。
   String get displayAddress => mac.isNotEmpty ? mac : id;
 
+  /// 当前展开的设备是否已经「失联」：超过 [lostAfterMs] 没收到新广播。
+  ///
+  /// 展开的设备会被钉在列表里（即使移出范围），但它的 RSSI/电量都是最后一包的
+  /// 陈旧值，界面要能提示用户「该设备已不在范围内」。
+  ///
+  /// 阈值取 10 分钟：BP2001 广播间隔本身可能是 1000ms，且停止扫描后不再有新包，
+  /// 过小的阈值会误报；10 分钟足够区分「暂时没刷新」与「真的拿走了」。
+  bool isStale({int? nowMs, int lostAfterMs = 10 * 60 * 1000}) {
+    final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    return timestamp > 0 && now - timestamp > lostAfterMs;
+  }
+
   DeviceState copyWith({
     String? name,
     int? rssi,

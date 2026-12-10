@@ -247,12 +247,20 @@ class AppController extends Notifier<AppState> {
     if (_disposed) return;
     _lastFlush = DateTime.now().millisecondsSinceEpoch;
     final threshold = -(state.rssiFilter + 40);
+    // 当前展开的那台设备要「钉」在列表里：用户正看着它的遥测与原始数据，
+    // 设备被移走或信号落到阈值以下时不能突然消失。
+    // 注意只钉「当前展开」这一台，切走/收起后恢复原有剔除规则。
+    final pinned = state.expandedDeviceId;
     final devices = <String, DeviceState>{};
     final order = <String>[];
     for (final entry in _buffer.entries) {
       final d = entry.value;
       // 已连接/连接中的设备始终保留，避免信号波动时从列表消失。
-      if (d.conn == ConnStatus.disconnected && d.rssi < threshold) continue;
+      if (d.conn == ConnStatus.disconnected &&
+          d.rssi < threshold &&
+          entry.key != pinned) {
+        continue;
+      }
       devices[entry.key] = d;
       order.add(entry.key);
     }
@@ -262,10 +270,15 @@ class AppController extends Notifier<AppState> {
   // ------------------------------------------------------------- 展开/筛选
 
   void toggleExpanded(String id) {
+    final collapsing = state.expandedDeviceId == id;
     state = state.copyWith(
-      expandedDeviceId: state.expandedDeviceId == id ? null : id,
-      clearExpanded: state.expandedDeviceId == id,
+      expandedDeviceId: collapsing ? null : id,
+      clearExpanded: collapsing,
     );
+    // 展开/收起会改变「钉住」的设备，立即重算一次列表：
+    // 收起后该设备若已掉出范围，要马上消失，而不是等下一包广播。
+    _lastFlush = 0;
+    _flush();
   }
 
   void setFilterText(String value) => state = state.copyWith(filterText: value);

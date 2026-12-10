@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../core/protocol/labels.dart';
 import '../../core/protocol/sensor_data.dart';
@@ -70,6 +71,19 @@ class DeviceCard extends StatelessWidget {
                       style: theme.textTheme.bodyMedium
                           ?.copyWith(color: scheme.primary),
                     ),
+                    // 展开的设备会被钉在列表里（移出范围也不消失），
+                    // 此时 RSSI/电量都是最后一包的陈旧值，必须明确告诉用户。
+                    if (expanded && device.isStale())
+                      Padding(
+                        padding: const EdgeInsets.only(left: 8),
+                        child: Text(
+                          S('已失联', 'Out of range'),
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: _detachedColor,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
                   ],
                 ),
                 const SizedBox(height: 2),
@@ -264,7 +278,25 @@ class DeviceCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _dividerText(context, S('原始数据', 'Raw Data')),
+          // 标题行：左侧「原始数据」，右侧复制按钮（复制要贴到 nRF Connect /
+          // 聊天工具里对比，直接给无空格大写 HEX）。
+          Row(
+            children: [
+              Expanded(child: _dividerText(context, S('原始数据', 'Raw Data'))),
+              IconButton(
+                key: const ValueKey('copyRawData'),
+                tooltip: S('复制原始数据', 'Copy raw data'),
+                iconSize: 18,
+                visualDensity: VisualDensity.compact,
+                // 内边距压紧，避免按钮把标题行撑得比原来高
+                padding: const EdgeInsets.all(4),
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                icon: const Icon(Icons.copy),
+                color: scheme.primary,
+                onPressed: () => _copyRawData(context),
+              ),
+            ],
+          ),
           const SizedBox(height: 4),
           Text(
             _hexDump(device.rawAd),
@@ -393,6 +425,41 @@ class DeviceCard extends StatelessWidget {
 
   String _hexBytes(List<int> bytes) =>
       bytes.map((b) => (b & 0xFF).toRadixString(16).toUpperCase().padLeft(2, '0')).join(' ');
+
+  /// 无空格的大写 HEX，供复制。
+  ///
+  /// 与 [_hexDump] 共用同一份「去尾部 0x00 填充」规则，保证复制出去的内容
+  /// 和界面上显示的是同一串字节，只是没有分隔符。
+  String _compactHex(List<int> bytes) {
+    var end = bytes.length;
+    while (end > 0 && (bytes[end - 1] & 0xFF) == 0) {
+      end--;
+    }
+    return bytes
+        .sublist(0, end)
+        .map((b) => (b & 0xFF).toRadixString(16).toUpperCase().padLeft(2, '0'))
+        .join();
+  }
+
+  /// 复制原始广播字节，并用 SnackBar 反馈。
+  Future<void> _copyRawData(BuildContext context) async {
+    final text = _compactHex(device.rawAd);
+    // 提前取 messenger：await 之后 context 可能已失效。
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (text.isEmpty) {
+      messenger?.showSnackBar(
+        SnackBar(content: Text(S('没有可复制的数据', 'No data to copy'))),
+      );
+      return;
+    }
+    await Clipboard.setData(ClipboardData(text: text));
+    messenger?.showSnackBar(
+      SnackBar(
+        content: Text(S('已复制原始数据', 'Raw data copied')),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
 
   /// 去掉尾部 0x00 填充后按空格分隔输出。
   String _hexDump(List<int> bytes) {
