@@ -24,6 +24,8 @@
 	<string>????</string>
 	<key>CFBundleVersion</key>
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSBluetoothAlwaysUsageDescription</key>
@@ -32,8 +34,8 @@
 	<string>需要使用蓝牙来扫描并配置附近的 BP2001 Beacon 设备（读取/写入 Major、Minor、UUID、广播间隔、发射功率等参数）。</string>
 	<key>NSCameraUsageDescription</key>
 	<string>需要使用相机扫描二维码，以便自动填入设备的 MAC 地址进行筛选。</string>
-	<key>ITSAppUsesNonExemptEncryption</key>
-	<false/>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>iOS 需要通过定位服务读取 iBeacon 信标的 UUID、Major 与 Minor（系统限制：以 Apple 厂商 ID 广播的信标数据无法通过蓝牙接口获取）。本 App 不采集、不上传任何位置信息。</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

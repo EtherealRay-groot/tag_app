@@ -120,6 +120,10 @@ class DeviceConnection {
       _ready = true;
       settle(true);
       bleLog('ready: subscriptions done');
+      // 诊断：参数回读依赖 FFC7/FFC8，部分平台/固件不暴露这两个特征。
+      // 打出来便于区分「设备不支持」与「iOS 上发现失败」。
+      bleLog('hasReadParamSupport=$hasReadParamSupport '
+          '(FFC7=${_has(charFfc7ReadParam)}, FFC8=${_has(charFfc8ParamValue)})');
     } catch (error) {
       if (_closed) return;
       bleLog('connect failed: $error');

@@ -187,6 +187,9 @@ class AppController extends Notifier<AppState> {
   }
 
   void _onScanResult(BleScanResult result) {
+    // RSSI 无效（iOS 保留值 127 / 非负值）的设备直接丢弃。
+    // 平台上这类包没有可信信号强度，显示出来只会被误当成「很远的设备」。
+    if (result.rssi >= 0) return;
     // 与原版一致：先裁掉尾部 0x00 填充再解析（BleScannerScreen.kt:836-846）。
     final trimmed = trimTrailingZeros(result.rawAd);
     final structures = parseAdStructures(trimmed);

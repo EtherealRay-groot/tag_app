@@ -156,8 +156,46 @@ python scripts\generate_app_icons.py
 | **拿不到设备 MAC**，`deviceId` 是 CBPeripheral UUID | MAC 从广播 AD 0x16 字节 6-11 解析，见 `DeviceState.mac` / `displayAddress` |
 | 列表筛选按 MAC 匹配 | 用 `displayAddress`，不能拿 UUID 去匹配 |
 | 拿不到 Scan Response 里的名称 | `deviceNameFromAd` 从 AD 0x08/0x09 兜底 |
+| **RSSI = 127 表示「不可用」** | `UniversalBleTransport._normalizeRssi`，见下 |
 | MTU 由系统管理 | `universal_ble_transport.dart` |
 | 连接只用不透明 `deviceId` | 禁止把 `deviceId` 当 MAC 解析 |
+
+### RSSI 127 会冒出来一批假设备（已修）
+
+Apple 文档明确写着：
+
+> A value of 127 is reserved and indicates the RSSI was not available.
+> （[CoreBluetooth didDiscover 参数说明](https://nordicsemi.github.io/IOS-CoreBluetooth-Mock/documentation/corebluetoothmock/cbmcentralmanagerdelegateproxy/centralmanager(_:diddiscover:advertisementdata:rssi:)/#1)）
+
+`universal_ble` 原样透传这个值、不做任何处理（iOS 端是 `rssi: RSSI as? Int64`），于是：
+
+- 列表里会时不时冒出 **127 dBm** 的设备；
+- 127 是正数，**远高于任何 RSSI 阈值**，所以能绕过过滤进入列表；
+- 这些包本身不可信，显示出来只会被误当成「很近的设备」。
+
+修复分两层：
+
+1. `UniversalBleTransport._normalizeRssi`：`null` 或**任何非负值**一律归一化为 `-127`（真实 2.4G 信号不可能为正 dBm；Android 偶尔也会给 0）。
+2. `AppController._onScanResult`：`rssi >= 0` 的扫描结果直接丢弃，双保险。
+
+### 0xFF 厂商数据在 iOS 上会丢吗？
+
+**不会。** iOS 端从 `CBAdvertisementDataManufacturerDataKey` 取数据并完整传给 Dart：
+
+```swift
+if let msd = manufacturerData, msd.count > 2 {
+  let companyIdentifier = msd.prefix(2).withUnsafeBytes { $0.load(as: UInt16.self) }
+  ...
+}
+```
+
+UUID / Major / Minor 只来自 0xFF 段（`parseSensorData` 的 `case 0xFF`），所以只要设备真的广播了 0xFF 就能解析出来。
+
+需要注意的只有一点：**条件要求 `msd.count > 2`**，即厂商数据至少 3 字节（含 2 字节 Company ID）。BP2001 的 0xFF 段有 27 字节，不受影响。
+
+如果 iOS 上确实看到 UUID/Major/Minor 全为空，先看「原始数据」里有没有 `1A FF ...` 段：
+- **没有** → 设备/系统没给 0xFF，不是 App 的问题；
+- **有但没解析** → 才是需要排查的 bug。
 
 ## 首次发布前还缺的东西（App Store 记录）
 

@@ -1,11 +1,16 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show kDebugMode, visibleForTesting;
 import 'package:universal_ble/universal_ble.dart' as ub;
 
+import '../core/protocol/sensor_data.dart'
+    show bytesToHex, parseAdStructures, parseSensorData;
 import '../core/protocol/timings.dart';
+import '../debug/ble_log.dart';
 import 'ble_transport.dart';
+import 'ibeacon_channel.dart';
 
 /// `universal_ble` 的唯一实现。
 ///
@@ -14,9 +19,14 @@ import 'ble_transport.dart';
 ///    而协议层只吃原始 AD 字节 —— 这里负责重建。
 /// 2. UUID 大小写与 16/128 位形式不一致 —— 比较一律小写。
 class UniversalBleTransport implements BleTransport {
-  UniversalBleTransport() {
+  UniversalBleTransport({IBeaconChannel? iBeacon})
+      : _iBeacon = iBeacon ?? IBeaconChannel() {
     _scans = ub.UniversalBle.scanStream.map(_toScanResult).asBroadcastStream();
   }
+
+  /// iOS 专用：CoreBluetooth 拿不到以 0x004C 开头的 iBeacon 厂商数据，
+  /// 需由 CoreLocation 补齐 UUID/Major/Minor。其它平台是空实现。
+  final IBeaconChannel _iBeacon;
 
   late final Stream<BleScanResult> _scans;
 
@@ -24,13 +34,23 @@ class UniversalBleTransport implements BleTransport {
   Stream<BleScanResult> get scans => _scans;
 
   @override
-  Future<void> startScan() =>
-      // skipDuplicates = false：每次广播都要回调，靠 MAC 覆盖去重。
-      // 等价原版的 setUseHardwareFilteringIfSupported(false)。
-      ub.UniversalBle.startScan(skipDuplicates: false);
+  Future<void> startScan() async {
+    // iOS 上同时开启 CoreLocation 测距，用于补全被剥离的 iBeacon 段。
+    if (IBeaconChannel.isSupported) {
+      unawaited(_iBeacon.start());
+    }
+    // skipDuplicates = false：每次广播都要回调，靠 MAC 覆盖去重。
+    // 等价原版的 setUseHardwareFilteringIfSupported(false)。
+    await ub.UniversalBle.startScan(skipDuplicates: false);
+  }
 
   @override
-  Future<void> stopScan() => ub.UniversalBle.stopScan();
+  Future<void> stopScan() async {
+    if (IBeaconChannel.isSupported) {
+      unawaited(_iBeacon.stop());
+    }
+    await ub.UniversalBle.stopScan();
+  }
 
   @override
   Stream<bool> connectionState(String deviceId) =>
@@ -130,13 +150,50 @@ class UniversalBleTransport implements BleTransport {
   // ---------------------------------------------------------------- 内部实现
 
   BleScanResult _toScanResult(ub.BleDevice device) {
+    var raw = _buildRawAd(device);
+    // iOS：用 CoreLocation 的 CLBeacon 补回被 CoreBluetooth 剥离的 iBeacon 段。
+    // 需要 MAC 做关联，因此先按 0x16 解析出 MAC（拿不到就跳过）。
+    if (IBeaconChannel.isSupported) {
+      final sensor = parseSensorData(parseAdStructures(raw));
+      final mac = sensor?.macAddress ?? '';
+      if (mac.isNotEmpty) {
+        raw = Uint8List.fromList(_iBeacon.mergeInto(raw, mac: mac));
+      }
+    }
+    // 诊断：iOS 上「0xFF 厂商数据缺失」时，靠这条日志判断是插件没给、
+    // 还是我们重建时丢了。只在 debug 构建里输出，不影响 release。
+    if (kDebugMode && device.manufacturerDataList.isEmpty) {
+      bleLog('no 0xFF from plugin: id=${device.deviceId} '
+          'name=${device.name} serviceData=${device.serviceData.keys.toList()} '
+          'services=${device.services} raw=${bytesToHex(raw)}');
+    }
     return BleScanResult(
       deviceId: device.deviceId,
       name: device.name,
-      rssi: device.rssi ?? 0,
+      rssi: _normalizeRssi(device.rssi),
       timestamp: device.timestamp ?? DateTime.now().millisecondsSinceEpoch,
-      rawAd: _buildRawAd(device),
+      rawAd: raw,
     );
+  }
+
+  /// 无效 RSSI 的哨兵值。
+  ///
+  /// 取 -127 dBm：比任何真实信号都弱，必然低于列表的 RSSI 阈值
+  /// （最松的阈值也是 -40 dBm），因此这类设备不会进入列表。
+  static const int invalidRssi = -127;
+
+  /// 归一化 RSSI。
+  ///
+  /// iOS 的 CoreBluetooth 约定 **RSSI = 127 表示该值不可用**
+  /// （Apple 文档："A value of 127 is reserved and indicates the RSSI was not
+  /// available."）。universal_ble 原样透传、不做处理，于是这类设备会以
+  /// 「127 dBm」出现在列表里——正值既不可能是真实信号，也会绕过 RSSI 阈值。
+  ///
+  /// Android 偶尔也会给出 0 或其它非负值，一并按无效处理（真实 2.4G 信号
+  /// 不可能为正 dBm）。
+  static int _normalizeRssi(int? raw) {
+    if (raw == null || raw >= 0) return invalidRssi;
+    return raw;
   }
 
   /// 把 universal_ble 的解析结果还原成 AD 结构字节序列。

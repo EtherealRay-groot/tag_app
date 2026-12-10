@@ -5,7 +5,6 @@ import 'dart:typed_data';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:tag_app/ble/ble_transport.dart';
 import 'package:tag_app/state/app_controller.dart';
 import 'package:tag_app/state/app_state.dart';
 
