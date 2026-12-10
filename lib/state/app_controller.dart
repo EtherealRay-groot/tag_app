@@ -11,6 +11,7 @@ import '../core/protocol/labels.dart';
 import '../core/protocol/param_codec.dart';
 import '../core/protocol/sensor_data.dart';
 import '../core/protocol/timings.dart';
+import '../debug/ble_log.dart';
 import '../l10n/s.dart';
 import 'app_state.dart';
 
@@ -278,6 +279,40 @@ class AppController extends Notifier<AppState> {
       expandedDeviceId: collapsing ? null : id,
       clearExpanded: collapsing,
     );
+    // 展开（选中）一台设备时，iOS 上把它与当前 CLBeacon 绑定：
+    // CLBeacon 只给 UUID/Major/Minor、不给 MAC，无法自动关联，
+    // 只能借「用户此刻选中的就是这台」来确定对应关系。
+    if (!collapsing) {
+      final dev = state.devices[id];
+      final transport = _transport;
+      if (dev != null &&
+          dev.mac.isNotEmpty &&
+          !(transport is UniversalBleTransport &&
+              transport.hasIBeaconBinding(dev.mac)) &&
+          transport is UniversalBleTransport) {
+        final bound = transport.bindIBeaconSelected(
+          mac: dev.mac,
+          rssi: dev.rssi,
+        );
+        if (bound) {
+          // 绑定成功后立刻用当前包重算一次，用户不用等下一包广播。
+          final rebuilt = transport.patchIBeacon(dev.rawAd, dev.mac);
+          if (rebuilt != null) {
+            final structures = parseAdStructures(rebuilt);
+            final sensor = parseSensorData(structures);
+            _buffer[id] = dev.copyWith(
+              rawAd: Uint8List.fromList(rebuilt),
+              adStructures: structures,
+              sensorData: sensor ?? dev.sensorData,
+            );
+            state = state.copyWith(
+              devices: {...state.devices, id: _buffer[id]!},
+            );
+          }
+          bleLog('ibeacon: bound selected device ${dev.mac}');
+        }
+      }
+    }
     // 展开/收起会改变「钉住」的设备，立即重算一次列表：
     // 收起后该设备若已掉出范围，要马上消失，而不是等下一包广播。
     _lastFlush = 0;

@@ -2,7 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show kDebugMode, visibleForTesting;
+import 'package:flutter/foundation.dart'
+    show kDebugMode, listEquals, visibleForTesting;
 import 'package:universal_ble/universal_ble.dart' as ub;
 
 import '../core/protocol/sensor_data.dart'
@@ -50,6 +51,23 @@ class UniversalBleTransport implements BleTransport {
       unawaited(_iBeacon.stop());
     }
     await ub.UniversalBle.stopScan();
+  }
+
+  /// 仅供 iOS：用户选中设备时，把它与当前 CLBeacon 绑定，
+  /// 这样后续广播能补出 UUID/Major/Minor。返回是否绑定成功。
+  bool bindIBeaconSelected({required String mac, required int rssi}) =>
+      _iBeacon.bindSelected(mac: mac, rssi: rssi);
+
+  /// 是否已为该 MAC 建立 CLBeacon 绑定。
+  bool hasIBeaconBinding(String mac) => _iBeacon.hasBinding(mac);
+
+  /// 已绑定后，用 CLBeacon 数据补全一次广播（供选中时立即刷新）。
+  /// 非 iOS 或未绑定时返回 null。
+  List<int>? patchIBeacon(List<int> rawAd, String mac) {
+    if (!IBeaconChannel.isSupported) return null;
+    if (!_iBeacon.hasBinding(mac)) return null;
+    final patched = _iBeacon.mergeInto(rawAd, mac: mac);
+    return listEquals(patched, rawAd) ? null : patched;
   }
 
   @override

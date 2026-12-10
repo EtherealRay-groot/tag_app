@@ -88,41 +88,72 @@ class IBeaconChannel {
     }
   }
 
-  /// 用 CLBeacon 数据补全广播。
+  /// 用 CLBeacon 数据补全广播（仅 iOS）。
   ///
-  /// CLBeacon 只给三元组、不给 MAC；而 MAC 在 0x16 段里（iOS 可以拿到）。
-  /// 两条路取三元组：
-  /// 1. 本包自带 0xFF → 直接解析并记录（后续包丢了也能复用）；
-  /// 2. 本包没有 0xFF → 先按 MAC 反查历史记录，再退回 CLBeacon 缓存。
+  /// 难点：CLBeacon 只给 (UUID, major, minor)，**不给 MAC**；
+  /// 而 iOS 上广播里永远没有 0xFF（被 CoreBluetooth 剥离），
+  /// 所以无法通过「从 0xFF 反查」建立映射——这条路在 iOS 上走不通。
+  ///
+  /// 采用**显式绑定**：用户在列表里选中设备时调用 [bindSelected]，
+  /// 把当时收到的 CLBeacon 绑定到该 MAC。之后这台设备每次广播都能补全。
+  /// 未绑定的设备不补（宁可不显示，也不串号）。
   List<int> mergeInto(List<int> rawAd, {required String mac}) {
     if (!isSupported) return rawAd;
 
+    // 广播自带 0xFF（非 iOS 平台）：直接用真实数据，不覆盖。
     final existing = _findMfrTriple(rawAd);
-    if (existing != null) {
-      registry.record(
-        uuidHex: existing.uuidHex,
-        major: existing.major,
-        minor: existing.minor,
-        mac: mac,
-      );
-      return rawAd; // 本来就有 0xFF，不覆盖
-    }
+    if (existing != null) return rawAd;
 
-    // 本包缺 0xFF：先看这台设备之前记录过什么三元组
-    final known = registry.lookupByMac(mac);
-    if (known != null && _latest.containsKey(_key(known.uuidHex, known.major, known.minor))) {
-      return injectBeaconAd(
-        rawAd,
-        uuidHex: known.uuidHex,
-        major: known.major,
-        minor: known.minor,
-      );
-    }
+    final bound = registry.lookupByMac(mac);
+    if (bound == null) return rawAd;
 
-    // 还没有任何映射：尝试用 CLBeacon 的 RSSI 无关兜底——找不到就原样返回，
-    // 等下一包（记录建立后即可补齐）。
-    return rawAd;
+    return injectBeaconAd(
+      rawAd,
+      uuidHex: bound.uuidHex,
+      major: bound.major,
+      minor: bound.minor,
+    );
   }
+
+  /// 把「当前收到的 CLBeacon」绑定到指定设备 MAC。
+  ///
+  /// 在用户选中/展开设备时调用。若此刻恰好只有一个 CLBeacon，
+  /// 直接绑定它；多于一个时按 RSSI 最接近的来，并把结果记住。
+  /// 绑定成功后立即用 [injectBeaconAd] 让该设备显示出三元组。
+  bool bindSelected({required String mac, required int rssi}) {
+    if (!isSupported || _latest.isEmpty) return false;
+    if (registry.lookupByMac(mac) != null) return true;
+
+    IBeaconReading? best;
+    var bestDiff = 1 << 30;
+    for (final r in _latest.values) {
+      // 已被别的 MAC 占用的三元组跳过
+      final owner = registry.lookup(
+        uuidHex: r.uuidHex,
+        major: r.major,
+        minor: r.minor,
+      );
+      if (owner != null && owner != mac) continue;
+      final diff = (r.rssi - rssi).abs();
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        best = r;
+      }
+    }
+    if (best == null) return false;
+
+    registry.record(
+      uuidHex: best.uuidHex,
+      major: best.major,
+      minor: best.minor,
+      mac: mac,
+    );
+    bleLog('ibeacon: bound $mac -> ${best.uuidHex} ${best.major}/${best.minor}');
+    return true;
+  }
+
+  /// 是否已经为某设备建立了 CLBeacon 绑定。
+  bool hasBinding(String mac) => registry.lookupByMac(mac) != null;
 
   /// 从广播里找 0xFF 的 (uuid, major, minor)。
   ({String uuidHex, int major, int minor})? _findMfrTriple(List<int> rawAd) {
