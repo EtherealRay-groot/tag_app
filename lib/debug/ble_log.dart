@@ -11,6 +11,10 @@ final bool _isTest = Platform.environment['FLUTTER_TEST'] == 'true';
 
 void bleLog(String message) {
   if (kDebugMode && _enabled && !_isTest) {
-    debugPrint('[BLE] $message');
+    // 用 `print` 而不是 `debugPrint`：Android 上 print 走 dart:io stdout，
+    // 会出现在 `adb logcat`（tag 为 flutter）里；debugPrint 走 Flutter 自己的
+    // 日志通道，脱机真机排查时 logcat 抓不到。
+    // ignore: avoid_print
+    print('[BLE] $message');
   }
 }
