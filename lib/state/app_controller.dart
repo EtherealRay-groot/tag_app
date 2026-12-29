@@ -141,23 +141,30 @@ class AppController extends Notifier<AppState> {
 
   // ------------------------------------------------------------------ 扫描
 
-  Future<void> startScan() async {
-    if (state.isScanning) return;
+  Future<void> startScan({bool restart = false}) async {
+    if (state.isScanning) {
+      if (!restart) return;
+      await stopScan();
+    }
 
-    // 启动瞬间清掉没在连接/已连接的缓存（原版 keep 集语义）。
-    final keep = state.devices.values
-        .where((d) => d.conn != ConnStatus.disconnected)
-        .map((d) => d.id)
-        .toSet();
-    _buffer.removeWhere((id, _) => !keep.contains(id));
-    state = state.copyWith(
-      devices: {
-        for (final id in keep)
-          if (state.devices[id] != null) id: state.devices[id]!,
-      },
-      order: state.order.where(keep.contains).toList(),
-      clearError: true,
-    );
+    if (restart) {
+      // 下拉刷新才清掉断开设备；普通重启保留本轮已入列的设备。
+      final keep = state.devices.values
+          .where((d) => d.conn != ConnStatus.disconnected)
+          .map((d) => d.id)
+          .toSet();
+      _buffer.removeWhere((id, _) => !keep.contains(id));
+      state = state.copyWith(
+        devices: {
+          for (final id in keep)
+            if (state.devices[id] != null) id: state.devices[id]!,
+        },
+        order: state.order.where(keep.contains).toList(),
+        clearError: true,
+      );
+    } else {
+      state = state.copyWith(clearError: true);
+    }
 
     if (!state.bleSupported) return;
 
@@ -200,6 +207,8 @@ class AppController extends Notifier<AppState> {
     }
   }
 
+  Future<void> refreshScannedDevices() => startScan(restart: true);
+
   Future<void> stopScan() async {
     if (!state.isScanning) return;
     _scanEpoch++;
@@ -239,6 +248,21 @@ class AppController extends Notifier<AppState> {
 
     final prev = _buffer[result.deviceId] ?? state.devices[result.deviceId];
     final interval = prev == null ? 0 : result.timestamp - prev.timestamp;
+    final initialDetail = prev?.detail ?? const DeviceDetail();
+    final broadcastUuid = sensor?.uuidHex ?? '';
+    final broadcastMajor = sensor?.major ?? 0;
+    final broadcastMinor = sensor?.minor ?? 0;
+    final hasBroadcastIdentity = broadcastUuid.isNotEmpty ||
+        broadcastMajor != 0 ||
+        broadcastMinor != 0;
+    final detail = initialDetail.identityConfirmed
+        ? initialDetail
+        : initialDetail.copyWith(
+            uuid: broadcastUuid,
+            major: broadcastMajor,
+            minor: broadcastMinor,
+            identityConfirmed: hasBroadcastIdentity,
+          );
 
     _buffer[result.deviceId] = DeviceState(
       id: result.deviceId,
@@ -256,7 +280,7 @@ class AppController extends Notifier<AppState> {
           : (prev?.mac ?? ''),
       conn: prev?.conn ?? ConnStatus.disconnected,
       authenticated: prev?.authenticated ?? false,
-      detail: prev?.detail ?? const DeviceDetail(),
+      detail: detail,
       paramsLoaded: prev?.paramsLoaded ?? false,
       firmware: prev?.firmware ?? '',
     );
@@ -284,22 +308,31 @@ class AppController extends Notifier<AppState> {
     if (_disposed) return;
     _lastFlush = DateTime.now().millisecondsSinceEpoch;
     final threshold = -(state.rssiFilter + 40);
-    // 当前展开的那台设备要「钉」在列表里：用户正看着它的遥测与原始数据，
-    // 设备被移走或信号落到阈值以下时不能突然消失。
-    // 注意只钉「当前展开」这一台，切走/收起后恢复原有剔除规则。
+    // 已经进入列表的设备要保持可见：后续 RSSI 波动只更新数据，不改变
+    // 入列资格；下拉刷新时清空断开设备，才会重新按门槛筛选。
     final pinned = state.expandedDeviceId;
+    final previous = state.devices;
     final devices = <String, DeviceState>{};
     final order = <String>[];
+    final seen = <String>{};
+    for (final id in state.order) {
+      final old = previous[id];
+      if (old != null && seen.add(id)) {
+        devices[id] = old;
+        order.add(id);
+      }
+    }
     for (final entry in _buffer.entries) {
       final d = entry.value;
       // 已连接/连接中的设备始终保留，避免信号波动时从列表消失。
       if (d.conn == ConnStatus.disconnected &&
           d.rssi < threshold &&
-          entry.key != pinned) {
+          entry.key != pinned &&
+          !previous.containsKey(entry.key)) {
         continue;
       }
       devices[entry.key] = d;
-      order.add(entry.key);
+      if (seen.add(entry.key)) order.add(entry.key);
     }
     state = state.copyWith(devices: devices, order: order);
   }
@@ -337,6 +370,16 @@ class AppController extends Notifier<AppState> {
               rawAd: Uint8List.fromList(rebuilt),
               adStructures: structures,
               sensorData: sensor ?? dev.sensorData,
+              detail: sensor == null
+                  ? dev.detail
+                  : dev.detail.copyWith(
+                      uuid: sensor.uuidHex.isNotEmpty
+                          ? sensor.uuidHex
+                          : dev.detail.uuid,
+                      major: sensor.major,
+                      minor: sensor.minor,
+                      identityConfirmed: true,
+                    ),
             );
             state = state.copyWith(
               devices: {...state.devices, id: _buffer[id]!},
@@ -675,9 +718,12 @@ class AppController extends Notifier<AppState> {
       // 广播里解析出的 MAC 优先；iOS 的 id 是 UUID，不能当 MAC 显示。
       mac: dev.displayAddress,
       name: dev.name,
-      uuid: s?.uuidHex ?? '',
-      major: s?.major ?? 0,
-      minor: s?.minor ?? 0,
+      uuid: s != null && s.uuidHex.isNotEmpty ? s.uuidHex : dev.detail.uuid,
+      major: s != null && s.major != 0 ? s.major : dev.detail.major,
+      minor: s != null && s.minor != 0 ? s.minor : dev.detail.minor,
+      identityConfirmed: dev.detail.identityConfirmed ||
+          (s != null &&
+              (s.uuidHex.isNotEmpty || s.major != 0 || s.minor != 0)),
       txPowerCode: s == null ? 2 : txPowerDbmToCode(s.txPowerLevel),
       intervalCode: s?.intervalCode ?? 0,
       supportsAccelThreshold: supportsAccelThreshold,
@@ -863,13 +909,22 @@ class AppController extends Notifier<AppState> {
       var detail = dev.detail;
       switch (reading.code) {
         case 0x00:
-          detail = detail.copyWith(uuid: reading.uuidHex ?? detail.uuid);
+          detail = detail.copyWith(
+            uuid: reading.uuidHex ?? detail.uuid,
+            identityConfirmed: true,
+          );
           break;
         case 0x01:
-          detail = detail.copyWith(major: reading.major ?? detail.major);
+          detail = detail.copyWith(
+            major: reading.major ?? detail.major,
+            identityConfirmed: true,
+          );
           break;
         case 0x02:
-          detail = detail.copyWith(minor: reading.minor ?? detail.minor);
+          detail = detail.copyWith(
+            minor: reading.minor ?? detail.minor,
+            identityConfirmed: true,
+          );
           break;
         case 0x03:
           detail = detail.copyWith(
@@ -927,7 +982,10 @@ class AppController extends Notifier<AppState> {
     _updateDevice(
       id,
       (d) => d.copyWith(
-        detail: d.detail.copyWith(uuid: uuid.replaceAll('-', '').toUpperCase()),
+         detail: d.detail.copyWith(
+           uuid: uuid.replaceAll('-', '').toUpperCase(),
+           identityConfirmed: true,
+         ),
       ),
     );
     state = state.copyWith(editResult: S('正在写入 UUID...', 'Writing UUID...'));
@@ -946,7 +1004,12 @@ class AppController extends Notifier<AppState> {
     }
     _updateDevice(
       id,
-      (d) => d.copyWith(detail: d.detail.copyWith(major: major)),
+      (d) => d.copyWith(
+        detail: d.detail.copyWith(
+          major: major,
+          identityConfirmed: true,
+        ),
+      ),
     );
     state = state.copyWith(editResult: S('正在写入 Major...', 'Writing Major...'));
     await conn.writeMajor(major);
@@ -964,7 +1027,12 @@ class AppController extends Notifier<AppState> {
     }
     _updateDevice(
       id,
-      (d) => d.copyWith(detail: d.detail.copyWith(minor: minor)),
+      (d) => d.copyWith(
+        detail: d.detail.copyWith(
+          minor: minor,
+          identityConfirmed: true,
+        ),
+      ),
     );
     state = state.copyWith(editResult: S('正在写入 Minor...', 'Writing Minor...'));
     await conn.writeMinor(minor);

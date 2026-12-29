@@ -138,9 +138,17 @@ class _ScannerScreenState extends ConsumerState<ScannerScreen> {
               ),
               const SizedBox(height: 6),
               Expanded(
-                child: scanningEmpty
-                    ? _scanningIndicator(context)
+                child: RefreshIndicator(
+                  onRefresh: controller.refreshScannedDevices,
+                  child: scanningEmpty
+                    ? ListView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        children: [
+                          SizedBox(height: 180, child: _scanningIndicator(context)),
+                        ],
+                      )
                     : ListView.builder(
+                        physics: const AlwaysScrollableScrollPhysics(),
                         padding: EdgeInsets.zero,
                         // 扫描最多每 200ms 刷新一次；用 builder 只构建可见卡片，
                         // 避免设备多时每个刷新周期都重建整个列表的 DeviceCard。
@@ -171,6 +179,7 @@ class _ScannerScreenState extends ConsumerState<ScannerScreen> {
                           );
                         },
                       ),
+                ),
               ),
             ],
           ],

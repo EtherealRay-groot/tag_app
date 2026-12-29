@@ -1,5 +1,5 @@
-// 锁定需求：**当前展开的那台设备**即使超出范围 / 停止广播，也要留在列表里；
-// 展开切走后，之前那台就不再保留。
+// 锁定需求：已经进入列表的设备即使超出范围 / 停止广播，也要留在列表里；
+// 只有下拉刷新才重新按 RSSI 门槛筛选。
 import 'dart:typed_data';
 
 import 'package:fake_async/fake_async.dart';
@@ -62,8 +62,8 @@ void main() {
       final ids = readState().devices.keys.toSet();
       expect(ids, contains('AA:AA:AA:AA:AA:01'),
           reason: '当前展开的设备必须保留');
-      expect(ids, isNot(contains('AA:AA:AA:AA:AA:02')),
-          reason: '没展开的弱设备应照常被剔除');
+      expect(ids, contains('AA:AA:AA:AA:AA:02'),
+          reason: '已入列设备不应因后续 RSSI 变弱而消失');
     });
   });
 
@@ -86,7 +86,7 @@ void main() {
 
       final ids = readState().devices.keys.toSet();
       expect(ids, contains('BB:BB:BB:BB:BB:01'));
-      expect(ids, isNot(contains('BB:BB:BB:BB:BB:02')));
+      expect(ids, contains('BB:BB:BB:BB:BB:02'));
     });
   });
 
@@ -112,13 +112,13 @@ void main() {
       async.elapse(const Duration(milliseconds: 400));
 
       final ids = readState().devices.keys.toSet();
-      expect(ids, isNot(contains('CC:CC:CC:CC:CC:01')),
-          reason: '不再是当前展开的设备，应照常剔除');
+      expect(ids, contains('CC:CC:CC:CC:CC:01'),
+          reason: '已入列设备不因切换展开状态而被剔除');
       expect(ids, contains('CC:CC:CC:CC:CC:02'));
     });
   });
 
-  test('收起当前展开后，该设备恢复正常剔除规则', () {
+  test('收起当前展开后，已入列设备仍保留', () {
     fakeAsync((async) {
       controller().startScan();
       async.flushMicrotasks();
@@ -138,7 +138,7 @@ void main() {
 
       fake.emitScan(deviceId: 'DD:DD:DD:DD:DD:01', rssi: -90);
       async.elapse(const Duration(milliseconds: 400));
-      expect(readState().devices.keys, isNot(contains('DD:DD:DD:DD:DD:01')));
+      expect(readState().devices.keys, contains('DD:DD:DD:DD:DD:01'));
     });
   });
 

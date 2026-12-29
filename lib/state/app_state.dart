@@ -22,6 +22,9 @@ class DeviceDetail {
   final int major;
   final int minor;
 
+  /// UUID/Major/Minor 是否已经由广播、回读或用户编辑确认过。
+  final bool identityConfirmed;
+
   /// 发射功率的协议编码（1~8），不是 dBm。
   final int txPowerCode;
 
@@ -46,6 +49,7 @@ class DeviceDetail {
     this.uuid = '',
     this.major = 0,
     this.minor = 0,
+    this.identityConfirmed = false,
     this.txPowerCode = 2,
     this.intervalCode = 0,
     this.measurePower = 0,
@@ -60,6 +64,7 @@ class DeviceDetail {
     String? uuid,
     int? major,
     int? minor,
+    bool? identityConfirmed,
     int? txPowerCode,
     int? intervalCode,
     int? measurePower,
@@ -74,6 +79,7 @@ class DeviceDetail {
       uuid: uuid ?? this.uuid,
       major: major ?? this.major,
       minor: minor ?? this.minor,
+      identityConfirmed: identityConfirmed ?? this.identityConfirmed,
       txPowerCode: txPowerCode ?? this.txPowerCode,
       intervalCode: intervalCode ?? this.intervalCode,
       measurePower: measurePower ?? this.measurePower,
