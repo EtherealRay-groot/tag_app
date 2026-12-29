@@ -124,6 +124,63 @@ void main() {
       expect(d.isMoving, isFalse);
       expect(d.isButtonPressed, isFalse);
     });
+
+    group('0x16 value[13] 运动/拆卸字节（BP1004v1.02）', () {
+      /// 固件 load_params_setAdv 的 0x16 服务数据（17 字节）：
+      /// 4C 4B | 电压大端 | 间隔 | 功率 | MAC×6 | 状态字节 | 运动字节 | 温湿度×3。
+      List<int> serviceData17({int status = 0x28, int motion = 0x00}) => [
+            0x4C, 0x4B, 0x0B, 0xBA, 0x08, 0x00, //
+            0xF0, 0xC8, 0x90, 0x02, 0x10, 0x9B, //
+            status, motion, 0x00, 0x00, 0x00,
+          ];
+
+      /// iOS 场景：没有 0xFF（被 CoreBluetooth 剥离），运动位只能来自 0x16。
+      List<int> iosLike({int motion = 0x00}) => [
+            0x12, 0x16, ...serviceData17(motion: motion),
+          ];
+
+      test('iOS（无 0xFF）：value[13] bit1=1 → isMoving=true', () {
+        final d = parseSensorData(parseAdStructures(iosLike(motion: 0x02)))!;
+        expect(d.isMoving, isTrue);
+        expect(d.isButtonPressed, isFalse);
+      });
+
+      test('iOS：value[13] bit0=1 → isButtonPressed=true', () {
+        final d = parseSensorData(parseAdStructures(iosLike(motion: 0x01)))!;
+        expect(d.isMoving, isFalse);
+        expect(d.isButtonPressed, isTrue);
+      });
+
+      test('iOS：value[13]=0 → 静止/未拆卸', () {
+        final d = parseSensorData(parseAdStructures(iosLike(motion: 0x00)))!;
+        expect(d.isMoving, isFalse);
+        expect(d.isButtonPressed, isFalse);
+      });
+
+      test('老固件（无 value[13]）：仍回退 0xFF 状态字节', () {
+        final bytes = <int>[
+          0x1A, 0xFF, 0x4C, 0x00, 0x02, 0x15, //
+          0xFD, 0xA5, 0x06, 0x93, 0xA4, 0xE2, 0x4F, 0xB1, //
+          0xAF, 0xCF, 0xC6, 0xEB, 0x07, 0x64, 0x78, 0x25, //
+          0x2A, 0x40, 0x00, 0x01, 0x02, // 状态字节 0x02：bit1 运动
+          ...sampleScanRecord().skip(33).take(14), // 12 字节老包 0x16（0D 16 + value）
+        ];
+        final d = parseSensorData(parseAdStructures(bytes))!;
+        expect(d.isMoving, isTrue);
+      });
+
+      test('两处都有时 0x16 优先（扫描响应比 Advertising 新）', () {
+        final bytes = <int>[
+          0x1A, 0xFF, 0x4C, 0x00, 0x02, 0x15, //
+          0xFD, 0xA5, 0x06, 0x93, 0xA4, 0xE2, 0x4F, 0xB1, //
+          0xAF, 0xCF, 0xC6, 0xEB, 0x07, 0x64, 0x78, 0x25, //
+          0x2A, 0x40, 0x00, 0x01, 0x02, // 0xFF 说运动
+          0x12, 0x16, ...serviceData17(motion: 0x00), // 0x16 说静止
+        ];
+        final d = parseSensorData(parseAdStructures(bytes))!;
+        expect(d.isMoving, isFalse);
+      });
+    });
   });
 
   group('deviceNameFromAd', () {

@@ -199,10 +199,18 @@ SensorData? parseSensorData(List<AdStructure> structures) {
   var uuidHex = '';
   var major = 0;
   var minor = 0;
-  var isMoving = false;
-  var isButtonPressed = false;
+  // 0xFF 状态字节（老固件的唯一来源；iOS 拿不到 0xFF）。
+  var isMovingFF = false;
+  var isButtonFF = false;
+  var isMoving16 = false;
+  var isButton16 = false;
   var deviceType = DeviceType.unknown;
   var identified = false;
+
+  // BP1004v1.02 扫描响应 0x16 value[13]：运动/拆卸字节（Bit1 运动，Bit0 拆卸/SOS）。
+  // iOS 上 CoreBluetooth 会剥离 0x004C 的 0xFF 厂商数据，运动位只能从这来；
+  // 扫描响应比 Advertising 段新鲜，因此该字节存在时优先于 0xFF。
+  var hasMotionByte16 = false;
 
   // AD 0x0A（Tx Power Level）作为 0x16 里功率为 0 时的兜底。
   var adTxPower = 0;
@@ -228,6 +236,13 @@ SensorData? parseSensorData(List<AdStructure> structures) {
           deviceType = deviceTypeFromStatusByte(
             s.value.length >= 13 ? s.value[12] : null,
           );
+          // 运动/拆卸：value[13] 的 Bit1/Bit0。
+          if (s.value.length >= 14) {
+            final motionByte = s.value[13] & 0xFF;
+            isMoving16 = (motionByte & 0x02) != 0;
+            isButton16 = (motionByte & 0x01) != 0;
+            hasMotionByte16 = true;
+          }
         }
         break;
       case 0xFF:
@@ -239,8 +254,8 @@ SensorData? parseSensorData(List<AdStructure> structures) {
           if (v.length >= 25) {
             // 该字节不是 RSSI：bit7-2 电量、bit1 运动、bit0 按键。
             final status = v[24] & 0xFF;
-            isMoving = (status & 0x02) != 0;
-            isButtonPressed = (status & 0x01) != 0;
+            isMovingFF = (status & 0x02) != 0;
+            isButtonFF = (status & 0x01) != 0;
           }
         }
         break;
@@ -249,6 +264,8 @@ SensorData? parseSensorData(List<AdStructure> structures) {
 
   if (!identified) return null;
 
+  // 0x16 value[13] 存在时优先（扫描响应比 Advertising 新），
+  // 否则回退 0xFF 状态字节（老固件唯一来源）。
   return SensorData(
     intervalCode: intervalCode,
     txPowerLevel: txPowerLevel != 0 ? txPowerLevel : adTxPower,
@@ -257,8 +274,8 @@ SensorData? parseSensorData(List<AdStructure> structures) {
     uuidHex: uuidHex,
     major: major,
     minor: minor,
-    isMoving: isMoving,
-    isButtonPressed: isButtonPressed,
+    isMoving: hasMotionByte16 ? isMoving16 : isMovingFF,
+    isButtonPressed: hasMotionByte16 ? isButton16 : isButtonFF,
     deviceType: deviceType,
   );
 }
