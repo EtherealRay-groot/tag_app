@@ -254,7 +254,15 @@ class AppController extends Notifier<AppState> {
         : (deviceNameFromAd(structures) ?? 'Unknown');
 
     final prev = _buffer[result.deviceId] ?? state.devices[result.deviceId];
-    final interval = prev == null ? 0 : result.timestamp - prev.timestamp;
+    // iOS CoreBluetooth 繁忙时会批量投递发现回调，universal_ble 的 native
+    // 时间戳是回调执行时刻（UniversalBlePlugin.swift didDiscover 里 Date()），
+    // 同一设备的两次回调可能只差 1ms。设备真实广播周期是 intervalCode×100ms，
+    // 明显小于周期一半的差值是投递伪影：保留上一次可信间隔（粘滞），不显示。
+    var interval = prev == null ? 0 : result.timestamp - prev.timestamp;
+    final expectedPeriodMs = intervalCodeToMs(sensor?.intervalCode ?? 0);
+    if (expectedPeriodMs > 0 && interval < expectedPeriodMs ~/ 2) {
+      interval = prev?.scanIntervalMs ?? 0;
+    }
     final initialDetail = prev?.detail ?? const DeviceDetail();
     final broadcastUuid = sensor?.uuidHex ?? '';
     final broadcastMajor = sensor?.major ?? 0;
