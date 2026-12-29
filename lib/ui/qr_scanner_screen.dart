@@ -151,11 +151,15 @@ class _QrScannerScreenState extends ConsumerState<QrScannerScreen>
           Positioned(
             top: 16,
             left: 16,
-            child: _circleButton(
-              size: 44,
-              color: Colors.black.withValues(alpha: 0.5),
-              onTap: () => ref.read(appControllerProvider.notifier).closeQrScanner(),
-              child: const Icon(Icons.close, size: 24, color: Colors.white),
+            child: SafeArea(
+              bottom: false,
+              right: false,
+              child: _circleButton(
+                size: 44,
+                color: Colors.black.withValues(alpha: 0.5),
+                onTap: () => ref.read(appControllerProvider.notifier).closeQrScanner(),
+                child: const Icon(Icons.close, size: 24, color: Colors.white),
+              ),
             ),
           ),
           // 闪光灯
