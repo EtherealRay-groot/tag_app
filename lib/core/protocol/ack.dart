@@ -11,6 +11,9 @@ enum AckKind {
   /// 解除报警（尾缀 CA）。
   unlock,
 
+  /// 加速度传感器灵敏度阈值写入（尾缀 C7，新功能）。
+  accelThreshold,
+
   /// 参数类写入（尾缀 C1/C2/A1/A2/A3/A6/A7/A8）。
   param,
 
@@ -56,6 +59,10 @@ Ack parseFfc4Ack(String raw) {
   }
   if (text.endsWith('CA')) {
     return Ack(kind: AckKind.unlock, ok: ok, text: text, error: error);
+  }
+  // C7 不在原版参数正则里：灵敏度阈值写的是 FFA9，固件单独回 C7。
+  if (text.endsWith('C7')) {
+    return Ack(kind: AckKind.accelThreshold, ok: ok, text: text, error: error);
   }
   if (_paramSuffix.hasMatch(text)) {
     return Ack(kind: AckKind.param, ok: ok, text: text, error: error);

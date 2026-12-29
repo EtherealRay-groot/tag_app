@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:fake_async/fake_async.dart';
@@ -26,8 +27,7 @@ void main() {
     fake.dispose();
   });
 
-  AppController controller() =>
-      container.read(appControllerProvider.notifier);
+  AppController controller() => container.read(appControllerProvider.notifier);
 
   AppState readState() => container.read(appControllerProvider);
 
@@ -137,7 +137,10 @@ void main() {
       expect(state.showPasswordDialog, isFalse);
       expect(state.showDetailPage, isTrue);
       expect(state.devices[id]!.authenticated, isTrue);
-      expect(state.devices[id]!.detail.uuid, 'FDA50693A4E24FB1AFCFC6EB07647825');
+      expect(
+        state.devices[id]!.detail.uuid,
+        'FDA50693A4E24FB1AFCFC6EB07647825',
+      );
       expect(state.devices[id]!.detail.major, 10816);
       expect(state.devices[id]!.detail.password, '1234');
     });
@@ -168,7 +171,9 @@ void main() {
       // 首条 500ms 后发出 0x00。
       async.elapse(const Duration(milliseconds: 600));
       expect(
-        fake.writeLog.any((w) => w.contains(charFfc7ReadParam) && w.endsWith('|2400')),
+        fake.writeLog.any(
+          (w) => w.contains(charFfc7ReadParam) && w.endsWith('|2400'),
+        ),
         isTrue,
       );
 
@@ -178,14 +183,13 @@ void main() {
         0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00,
       ]);
       async.elapse(const Duration(milliseconds: 300));
-      expect(readState().devices[id]!.detail.uuid,
-          '112233445566778899AABBCCDDEEFF00');
+      expect(
+        readState().devices[id]!.detail.uuid,
+        '112233445566778899AABBCCDDEEFF00',
+      );
 
       // 250ms 后读 0x01。
-      expect(
-        fake.writeLog.any((w) => w.endsWith('|2401')),
-        isTrue,
-      );
+      expect(fake.writeLog.any((w) => w.endsWith('|2401')), isTrue);
       fake.emitParamValue(id, [0x24, 0x01, 0x00, 0x64]);
       async.elapse(const Duration(milliseconds: 300));
       expect(readState().devices[id]!.detail.major, 100);
@@ -264,6 +268,109 @@ void main() {
       controller().writeTxPower(3);
       async.flushMicrotasks();
       expect(readState().editResult, '❌ 未找到 TxPower 特征');
+    });
+  });
+
+  test('开始扫描立即进入扫描态；停止后迟到的启动回执不恢复扫描', () {
+    fakeAsync((async) {
+      readState();
+      async.flushMicrotasks();
+      final gate = Completer<void>();
+      fake.scanStartCompleter = gate;
+
+      controller().startScan();
+      async.flushMicrotasks();
+      expect(readState().isScanning, isTrue);
+
+      controller().stopScan();
+      async.flushMicrotasks();
+      expect(readState().isScanning, isFalse);
+      expect(fake.stopScanCalls, 1);
+
+      gate.complete();
+      async.flushMicrotasks();
+      expect(readState().isScanning, isFalse);
+      expect(readState().errorMessage, isNull);
+    });
+  });
+
+  test('停止后才返回的启动失败不改回状态或报错', () {
+    fakeAsync((async) {
+      readState();
+      async.flushMicrotasks();
+      final gate = Completer<void>();
+      fake.scanStartCompleter = gate;
+
+      controller().startScan();
+      async.flushMicrotasks();
+      controller().stopScan();
+      async.flushMicrotasks();
+
+      gate.completeError(const BluetoothDisabledException());
+      async.flushMicrotasks();
+      expect(readState().isScanning, isFalse);
+      expect(readState().bluetoothEnabled, isTrue);
+      expect(readState().errorMessage, isNull);
+    });
+  });
+
+  test('开始扫描时平台报告蓝牙未开启 → 退出扫描态并提示原文', () {
+    fakeAsync((async) {
+      readState();
+      async.flushMicrotasks();
+      fake.scanStartError = const BluetoothDisabledException();
+
+      controller().startScan();
+      async.flushMicrotasks();
+
+      expect(readState().isScanning, isFalse);
+      expect(readState().bluetoothEnabled, isFalse);
+      expect(readState().errorMessage, 'Bluetooth is not enabled.');
+    });
+  });
+
+  test('扫描回执一直缺席时，5 分钟计时仍从点击时开始并自动停止', () {
+    fakeAsync((async) {
+      readState();
+      async.flushMicrotasks();
+      final gate = Completer<void>();
+      fake.scanStartCompleter = gate;
+
+      controller().startScan();
+      async.flushMicrotasks();
+      expect(readState().isScanning, isTrue);
+
+      async.elapse(const Duration(minutes: 5));
+      expect(readState().isScanning, isFalse);
+      expect(fake.stopScanCalls, 1);
+
+      gate.complete();
+      async.flushMicrotasks();
+      expect(readState().isScanning, isFalse);
+    });
+  });
+
+  test('停止扫描后迟到的广播不再更新列表；重新开始后恢复接收', () {
+    fakeAsync((async) {
+      final id = scanOneDevice(async);
+      final rssi = readState().devices[id]!.rssi;
+
+      controller().stopScan();
+      async.flushMicrotasks();
+      expect(readState().isScanning, isFalse);
+
+      // 停止后平台仍可能送来已排队的旧广播，不能改 RSSI 或新增设备。
+      fake.emitScan(rssi: -40);
+      fake.emitScan(deviceId: 'AA:BB:CC:DD:EE:01', rssi: -40);
+      async.elapse(const Duration(milliseconds: 500));
+      expect(readState().devices.length, 1);
+      expect(readState().devices[id]!.rssi, rssi);
+
+      controller().startScan();
+      async.flushMicrotasks();
+      fake.emitScan(deviceId: 'AA:BB:CC:DD:EE:02', rssi: -60);
+      async.elapse(const Duration(milliseconds: 250));
+      expect(readState().devices.keys, contains('AA:BB:CC:DD:EE:02'));
     });
   });
 }

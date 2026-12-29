@@ -1,5 +1,23 @@
 import 'dart:typed_data';
 
+/// 系统蓝牙未开启。控制器据此恢复未扫描状态并显示开启提示。
+class BluetoothDisabledException implements Exception {
+  final String? message;
+
+  const BluetoothDisabledException([this.message]);
+
+  @override
+  String toString() => message ?? 'Bluetooth is not enabled.';
+}
+
+/// BLE 运行时权限未授予。
+class BluetoothPermissionDeniedException implements Exception {
+  const BluetoothPermissionDeniedException();
+
+  @override
+  String toString() => 'Bluetooth permission denied.';
+}
+
 /// 一次扫描回调的结果，已经是业务可直接消费的形态。
 class BleScanResult {
   /// 平台给的不透明设备标识：Android 是 MAC，iOS 是 CBPeripheral UUID。
@@ -61,7 +79,11 @@ abstract class BleTransport {
 
   Future<List<BleServiceInfo>> discoverServices(String deviceId);
 
-  Future<Uint8List> read(String deviceId, String service, String characteristic);
+  Future<Uint8List> read(
+    String deviceId,
+    String service,
+    String characteristic,
+  );
 
   Future<void> write(
     String deviceId,
@@ -71,10 +93,18 @@ abstract class BleTransport {
   );
 
   /// 订阅通知；失败（例如该特征不支持通知）时抛异常，由调用方决定是否忽略。
-  Future<void> subscribe(String deviceId, String service, String characteristic);
+  Future<void> subscribe(
+    String deviceId,
+    String service,
+    String characteristic,
+  );
 
   /// 某个特征的通知数据流。
-  Stream<Uint8List> values(String deviceId, String service, String characteristic);
+  Stream<Uint8List> values(
+    String deviceId,
+    String service,
+    String characteristic,
+  );
 
   Future<int> requestMtu(String deviceId, int mtu);
 

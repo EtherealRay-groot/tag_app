@@ -34,6 +34,12 @@ void main() {
     test('读参数 24 + code', () {
       expect(readParamCmd(0x05), [0x24, 0x05]);
     });
+
+    test('灵敏度阈值是裸单字节（无 24 前缀），1~255 全范围可编码', () {
+      expect(accelThresholdCmd(1), [0x01]);
+      expect(accelThresholdCmd(30), [0x1E]);
+      expect(accelThresholdCmd(255), [0xFF]);
+    });
   });
 
   group('encodeUuid', () {

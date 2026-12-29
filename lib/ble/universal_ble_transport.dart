@@ -4,7 +4,12 @@ import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart'
     show kDebugMode, listEquals, visibleForTesting;
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:universal_ble/universal_ble.dart' as ub;
+// universal_ble 没有公开 startScan/stopScan 使用的底层 Pigeon 通道。
+// 这里有意绕开它的命令队列，原因见 startScan 的注释；版本固定在 3.4.2。
+// ignore: implementation_imports
+import 'package:universal_ble/src/universal_ble.g.dart' as g;
 
 import '../core/protocol/sensor_data.dart'
     show bytesToHex, parseAdStructures, parseSensorData;
@@ -20,14 +25,25 @@ import 'ibeacon_channel.dart';
 ///    而协议层只吃原始 AD 字节 —— 这里负责重建。
 /// 2. UUID 大小写与 16/128 位形式不一致 —— 比较一律小写。
 class UniversalBleTransport implements BleTransport {
-  UniversalBleTransport({IBeaconChannel? iBeacon})
-      : _iBeacon = iBeacon ?? IBeaconChannel() {
+  UniversalBleTransport({
+    IBeaconChannel? iBeacon,
+    g.UniversalBlePlatformChannel? scanChannel,
+    @visibleForTesting bool? debugScanPermissionsGranted,
+  }) : _iBeacon = iBeacon ?? IBeaconChannel(),
+       _scanChannel = scanChannel ?? g.UniversalBlePlatformChannel(),
+       _scanPermissionsGranted = debugScanPermissionsGranted ?? false {
     _scans = ub.UniversalBle.scanStream.map(_toScanResult).asBroadcastStream();
   }
 
   /// iOS 专用：CoreBluetooth 拿不到以 0x004C 开头的 iBeacon 厂商数据，
   /// 需由 CoreLocation 补齐 UUID/Major/Minor。其它平台是空实现。
   final IBeaconChannel _iBeacon;
+
+  /// 直接调用 universal_ble 的 Pigeon 扫描通道。
+  final g.UniversalBlePlatformChannel _scanChannel;
+
+  /// 最近一次权限检查的结果，避免每次开始扫描都等待一次平台回包。
+  bool _scanPermissionsGranted;
 
   late final Stream<BleScanResult> _scans;
 
@@ -36,21 +52,66 @@ class UniversalBleTransport implements BleTransport {
 
   @override
   Future<void> startScan() async {
+    final sw = Stopwatch()..start();
+    bleLog('transport.startScan begin');
+    // universal_ble 的 Dart 层每次 startScan 都会先等待 requestPermissions 回包，
+    // 并把 start/stop 放进同一个全局命令队列。这台手机上扫描回调密集时主线程
+    // 回包很慢，停止按钮会因此迟迟不出现。这里直接发底层 Pigeon 请求；权限
+    // 已由启动探测 / requestPermissions 申请过，进入主线程后就不会再弹权限框。
+    if (!_scanPermissionsGranted && !await requestPermissions()) {
+      throw const BluetoothPermissionDeniedException();
+    }
     // iOS 上同时开启 CoreLocation 测距，用于补全被剥离的 iBeacon 段。
     if (IBeaconChannel.isSupported) {
       unawaited(_iBeacon.start());
     }
     // skipDuplicates = false：每次广播都要回调，靠 MAC 覆盖去重。
     // 等价原版的 setUseHardwareFilteringIfSupported(false)。
-    await ub.UniversalBle.startScan(skipDuplicates: false);
+    //
+    // scanMode 必须显式传：universal_ble 不传时落到 Android ScanSettings.Builder
+    // 的默认 LOW_POWER（低占空比），原 Kotlin 版则明确使用 LOW_LATENCY。
+    // 不传 filter 也是原版行为：传 filter 可能丢只带 Scan Response 的设备。
+    try {
+      await _scanChannel.startScan(
+        null,
+        g.UniversalScanConfig(
+          android: g.AndroidOptions(scanMode: ub.AndroidScanMode.lowLatency),
+          skipDuplicates: false,
+        ),
+      );
+    } catch (e) {
+      _rethrowScanError(e);
+    }
+    bleLog('transport.startScan returned after ${sw.elapsedMilliseconds}ms');
   }
 
   @override
   Future<void> stopScan() async {
+    final sw = Stopwatch()..start();
+    bleLog('transport.stopScan begin');
     if (IBeaconChannel.isSupported) {
       unawaited(_iBeacon.stop());
     }
-    await ub.UniversalBle.stopScan();
+    try {
+      await _scanChannel.stopScan();
+    } catch (e) {
+      final error = e is PlatformException
+          ? ub.UniversalBleException.fromError(e)
+          : e;
+      throw error;
+    }
+    bleLog('transport.stopScan returned after ${sw.elapsedMilliseconds}ms');
+  }
+
+  Never _rethrowScanError(Object e) {
+    final error = e is PlatformException
+        ? ub.UniversalBleException.fromError(e)
+        : e;
+    if (error is ub.UniversalBleException &&
+        error.code == ub.UniversalBleErrorCode.bluetoothNotEnabled) {
+      throw BluetoothDisabledException(error.message);
+    }
+    throw error;
   }
 
   /// 仅供 iOS：用户选中设备时，把它与当前 CLBeacon 绑定，
@@ -85,17 +146,21 @@ class UniversalBleTransport implements BleTransport {
       );
 
   @override
-  Future<void> disconnect(String deviceId) => ub.UniversalBle.disconnect(deviceId);
+  Future<void> disconnect(String deviceId) =>
+      ub.UniversalBle.disconnect(deviceId);
 
   @override
   Future<List<BleServiceInfo>> discoverServices(String deviceId) async {
     final services = await ub.UniversalBle.discoverServices(deviceId);
     return services
-        .map((s) => BleServiceInfo(
-              uuid: s.uuid.toLowerCase(),
-              characteristics:
-                  s.characteristics.map((c) => c.uuid.toLowerCase()).toList(),
-            ))
+        .map(
+          (s) => BleServiceInfo(
+            uuid: s.uuid.toLowerCase(),
+            characteristics: s.characteristics
+                .map((c) => c.uuid.toLowerCase())
+                .toList(),
+          ),
+        )
         .toList();
   }
 
@@ -104,8 +169,7 @@ class UniversalBleTransport implements BleTransport {
     String deviceId,
     String service,
     String characteristic,
-  ) =>
-      ub.UniversalBle.read(deviceId, service, characteristic);
+  ) => ub.UniversalBle.read(deviceId, service, characteristic);
 
   @override
   Future<void> write(
@@ -113,9 +177,12 @@ class UniversalBleTransport implements BleTransport {
     String service,
     String characteristic,
     List<int> value,
-  ) =>
-      ub.UniversalBle.write(deviceId, service, characteristic,
-          Uint8List.fromList(value));
+  ) => ub.UniversalBle.write(
+    deviceId,
+    service,
+    characteristic,
+    Uint8List.fromList(value),
+  );
 
   @override
   Future<void> subscribe(
@@ -130,9 +197,11 @@ class UniversalBleTransport implements BleTransport {
     String deviceId,
     String service,
     String characteristic,
-  ) =>
-      ub.UniversalBle.characteristicValueStream(deviceId, characteristic,
-          serviceId: service);
+  ) => ub.UniversalBle.characteristicValueStream(
+    deviceId,
+    characteristic,
+    serviceId: service,
+  );
 
   @override
   Future<int> requestMtu(String deviceId, int mtu) =>
@@ -140,7 +209,13 @@ class UniversalBleTransport implements BleTransport {
 
   @override
   Future<bool> isBluetoothAvailable() async {
+    final sw = Stopwatch()..start();
+    bleLog('transport.isBluetoothAvailable begin');
     final state = await ub.UniversalBle.getBluetoothAvailabilityState();
+    bleLog(
+      'transport.isBluetoothAvailable returned '
+      '${state.name} after ${sw.elapsedMilliseconds}ms',
+    );
     return state == ub.AvailabilityState.poweredOn;
   }
 
@@ -156,10 +231,15 @@ class UniversalBleTransport implements BleTransport {
       // withAndroidFineLocation: true —— 与旧版一致，Android 12+ 也一并申请精确定位，
       // 部分国产机型缺这条会拿不到 Scan Response。
       await ub.UniversalBle.requestPermissions(withAndroidFineLocation: true);
+      final granted = await ub.UniversalBle.hasPermissions(
+        withAndroidFineLocation: true,
+      );
+      _scanPermissionsGranted = granted;
+      return granted;
     } catch (_) {
+      _scanPermissionsGranted = false;
       return false;
     }
-    return ub.UniversalBle.hasPermissions(withAndroidFineLocation: true);
   }
 
   @override
@@ -181,9 +261,11 @@ class UniversalBleTransport implements BleTransport {
     // 诊断：iOS 上「0xFF 厂商数据缺失」时，靠这条日志判断是插件没给、
     // 还是我们重建时丢了。只在 debug 构建里输出，不影响 release。
     if (kDebugMode && device.manufacturerDataList.isEmpty) {
-      bleLog('no 0xFF from plugin: id=${device.deviceId} '
-          'name=${device.name} serviceData=${device.serviceData.keys.toList()} '
-          'services=${device.services} raw=${bytesToHex(raw)}');
+      bleLog(
+        'no 0xFF from plugin: id=${device.deviceId} '
+        'name=${device.name} serviceData=${device.serviceData.keys.toList()} '
+        'services=${device.services} raw=${bytesToHex(raw)}',
+      );
     }
     return BleScanResult(
       deviceId: device.deviceId,
@@ -248,7 +330,11 @@ class UniversalBleTransport implements BleTransport {
 
     // 2) Manufacturer Data（AD 0xFF）：company id 是小端，还原成原始两字节。
     for (final m in device.manufacturerDataList) {
-      addAd(0xFF, [m.companyId & 0xFF, (m.companyId >> 8) & 0xFF, ...m.payload]);
+      addAd(0xFF, [
+        m.companyId & 0xFF,
+        (m.companyId >> 8) & 0xFF,
+        ...m.payload,
+      ]);
     }
 
     // 3) Service Data（AD 0x16）：universal_ble 的 value 不含 UUID 两字节，补回去。

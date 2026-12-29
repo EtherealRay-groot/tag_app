@@ -25,6 +25,9 @@ const Duration listThrottle = Duration(milliseconds: 200);
 /// 密码验证无响应的兜底时间。
 const Duration passwordTimeout = Duration(seconds: 3);
 
+/// 加速度传感器灵敏度阈值写入的回执等待时间（新功能，原工程无对应常量）。
+const Duration accelThresholdAckTimeout = Duration(seconds: 3);
+
 /// 密码通过后进入详情页的延迟。
 const Duration toDetailDelay = Duration(milliseconds: 400);
 

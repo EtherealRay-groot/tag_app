@@ -140,40 +140,36 @@ class _ScannerScreenState extends ConsumerState<ScannerScreen> {
               Expanded(
                 child: scanningEmpty
                     ? _scanningIndicator(context)
-                    : ListView(
+                    : ListView.builder(
                         padding: EdgeInsets.zero,
-                        children: [
-                          for (final device in connected) ...[
-                            DeviceCard(
-                              key: ValueKey('conn_${device.id}'),
-                              device: device,
-                              expanded: state.expandedDeviceId == device.id,
-                              onTap: () => controller.toggleExpanded(device.id),
-                              onConnect: () => controller.connect(device.id),
-                              onShowMoveInfo: () => _showMoveInfo(context),
-                            ),
-                            Divider(
+                        // 扫描最多每 200ms 刷新一次；用 builder 只构建可见卡片，
+                        // 避免设备多时每个刷新周期都重建整个列表的 DeviceCard。
+                        itemCount: (connected.length + others.length) * 2,
+                        itemBuilder: (context, index) {
+                          final isDivider = index.isOdd;
+                          final position = index ~/ 2;
+                          final isConnected = position < connected.length;
+                          final device = isConnected
+                              ? connected[position]
+                              : others[position - connected.length];
+                          if (isDivider) {
+                            return Divider(
                               height: 0.5,
                               thickness: 0.5,
                               color: scheme.outlineVariant,
+                            );
+                          }
+                          return DeviceCard(
+                            key: ValueKey(
+                              '${isConnected ? 'conn' : 'scan'}_${device.id}',
                             ),
-                          ],
-                          for (final device in others) ...[
-                            DeviceCard(
-                              key: ValueKey('scan_${device.id}'),
-                              device: device,
-                              expanded: state.expandedDeviceId == device.id,
-                              onTap: () => controller.toggleExpanded(device.id),
-                              onConnect: () => controller.connect(device.id),
-                              onShowMoveInfo: () => _showMoveInfo(context),
-                            ),
-                            Divider(
-                              height: 0.5,
-                              thickness: 0.5,
-                              color: scheme.outlineVariant,
-                            ),
-                          ],
-                        ],
+                            device: device,
+                            expanded: state.expandedDeviceId == device.id,
+                            onTap: () => controller.toggleExpanded(device.id),
+                            onConnect: () => controller.connect(device.id),
+                            onShowMoveInfo: () => _showMoveInfo(context),
+                          );
+                        },
                       ),
               ),
             ],

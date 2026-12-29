@@ -30,6 +30,15 @@ const String charFfa3Minor = '0000FFA3-0000-1000-8000-00805F9B34FB';
 const String charFfa6Interval = '0000FFA6-0000-1000-8000-00805F9B34FB';
 const String charFfa7TxPower = '0000FFA7-0000-1000-8000-00805F9B34FB';
 const String charFfa8MeasurePower = '0000FFA8-0000-1000-8000-00805F9B34FB';
+const String charFfa9AccelThreshold = '0000FFA9-0000-1000-8000-00805F9B34FB';
+
+/// 加速度传感器灵敏度阈值（STK8325 SLOPETHD 原始值）。
+///
+/// 固件直接写 SLOPETHD：1 LSB = 3.91 mg（±2g），值越大越不灵敏；
+/// 固件把范围钳在 1~255（0 视为 1），未写入时默认 30。
+const int accelThresholdMin = 1;
+const int accelThresholdMax = 255;
+const int accelThresholdDefault = 30;
 
 const String charFfd1Command = '0000FFD1-0000-1000-8000-00805F9B34FB';
 const String charFfd2CommandResponse = '0000FFD2-0000-1000-8000-00805F9B34FB';

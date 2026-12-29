@@ -37,6 +37,9 @@ class DeviceConnection {
   /// 解除报警的结果。
   ResultCallback? onUnlock;
 
+  /// 加速度传感器灵敏度阈值写入（FFA9）的结果。
+  ResultCallback? onAccelThreshold;
+
   /// 参数回读结果（FFC8）。
   void Function(ParamReading reading)? onParamRead;
 
@@ -62,6 +65,9 @@ class DeviceConnection {
   /// FFC7/FFC8 都存在才认为设备支持参数回读。
   bool get hasReadParamSupport =>
       _has(charFfc7ReadParam) && _has(charFfc8ParamValue);
+
+  /// 至少暴露 FFA9 才认为设备支持加速度传感器灵敏度设置。
+  bool get hasAccelThresholdSupport => _has(charFfa9AccelThreshold);
 
   // ------------------------------------------------------------------ 连接
 
@@ -199,6 +205,16 @@ class DeviceConnection {
       case AckKind.unlock:
         onUnlock?.call(ack.ok, ack.error);
         break;
+      case AckKind.accelThreshold:
+        onAccelThreshold?.call(
+          ack.ok,
+          ack.ok
+              ? null
+              : (ack.text.contains('#')
+                  ? '设备未授权: ${ack.text}'
+                  : ack.error),
+        );
+        break;
       case AckKind.param:
         onParam?.call(ack.ok, ack.error);
         break;
@@ -292,6 +308,43 @@ class DeviceConnection {
 
   Future<void> writeMeasurePower(int dbm) => _writeParam(
       serviceFfa0, charFfa8MeasurePower, measurePowerCmd(dbm), 'MeasurePower');
+
+  /// 读加速度传感器灵敏度阈值（FFA9，单字节）。
+  ///
+  /// 设备不支持或读取失败返回 null：上层保留 "--" 占位，但仍允许编辑。
+  Future<int?> readAccelThreshold() async {
+    if (!_has(charFfa9AccelThreshold)) return null;
+    try {
+      final raw =
+          await transport.read(deviceId, serviceFfa0, charFfa9AccelThreshold);
+      if (raw.isEmpty) return null;
+      return raw[0] & 0xFF;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 写加速度传感器灵敏度阈值：FFA9 裸单字节（1~255），结果走 C7 回执。
+  Future<void> writeAccelThreshold(int value) async {
+    if (!_has(charFfa9AccelThreshold)) {
+      onAccelThreshold?.call(false, '未找到灵敏度特征');
+      return;
+    }
+    if (value < accelThresholdMin || value > accelThresholdMax) {
+      onAccelThreshold?.call(false, '灵敏度阈值必须为 1~255');
+      return;
+    }
+    try {
+      await transport.write(
+        deviceId,
+        serviceFfa0,
+        charFfa9AccelThreshold,
+        accelThresholdCmd(value),
+      );
+    } catch (_) {
+      onAccelThreshold?.call(false, '写入失败');
+    }
+  }
 
   /// 广播模式：iBeacon / Eddystone / 不可连接 / 可连接。
   Future<void> writeMode(String mode) async {

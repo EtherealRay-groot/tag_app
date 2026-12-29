@@ -29,6 +29,25 @@ void main() {
       expect(a.ok, isFalse);
     });
 
+    test(r'$@0C7 是灵敏度阈值写入成功', () {
+      final a = parseFfc4Ack(r'$@0C7');
+      expect(a.kind, AckKind.accelThreshold);
+      expect(a.ok, isTrue);
+      expect(a.error, isNull);
+    });
+
+    test(r'$&0C7 / $#0C7 是灵敏度阈值写入失败', () {
+      final rejected = parseFfc4Ack(r'$&0C7');
+      expect(rejected.kind, AckKind.accelThreshold);
+      expect(rejected.ok, isFalse);
+      expect(rejected.error, contains('设备拒绝'));
+
+      final unauthorized = parseFfc4Ack(r'$#0C7');
+      expect(unauthorized.kind, AckKind.accelThreshold);
+      expect(unauthorized.ok, isFalse);
+      expect(unauthorized.text, contains('#'));
+    });
+
     test('参数应答覆盖 C1/C2/A1/A2/A3/A6/A7/A8', () {
       for (final s in [
         r'$@0C1',

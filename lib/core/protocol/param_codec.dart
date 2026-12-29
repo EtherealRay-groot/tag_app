@@ -50,6 +50,9 @@ Uint8List txPowerCmd(int code) => _p2(0x24, code & 0xFF);
 /// 参考功率：`24` + 有符号字节的补码。
 Uint8List measurePowerCmd(int dbm) => _p2(0x24, dbm & 0xFF);
 
+/// 加速度传感器灵敏度阈值：FFA9 裸单字节 1~255，**没有** 0x24 前缀。
+Uint8List accelThresholdCmd(int value) => _p(value & 0xFF);
+
 /// 广播模式：`24 31` + 模式字节（0x30 iBeacon / 0x31 Eddystone / 0x32 不可连接 / 0x33 可连接）。
 Uint8List modeCmd(int modeCode) => Uint8List.fromList([0x24, 0x31, modeCode & 0xFF]);
 

@@ -9,6 +9,7 @@ import '../ble/universal_ble_transport.dart';
 import '../core/protocol/ble_ids.dart';
 import '../core/protocol/labels.dart';
 import '../core/protocol/param_codec.dart';
+import '../core/protocol/scan_prefilter.dart';
 import '../core/protocol/sensor_data.dart';
 import '../core/protocol/timings.dart';
 import '../debug/ble_log.dart';
@@ -20,8 +21,9 @@ final bleTransportProvider = Provider<BleTransport>((ref) {
   return UniversalBleTransport();
 });
 
-final appControllerProvider =
-    NotifierProvider<AppController, AppState>(AppController.new);
+final appControllerProvider = NotifierProvider<AppController, AppState>(
+  AppController.new,
+);
 
 /// 全局协调器：扫描、连接重试、密码、参数回读、写保护、解除报警。
 ///
@@ -39,6 +41,8 @@ class AppController extends Notifier<AppState> {
   final Map<String, int> _attempt = {};
   final Map<String, List<int>> _pendingReads = {};
   final Set<String> _paramWritePending = {};
+  final Map<String, int> _pendingAccelThreshold = {};
+  final Map<String, Timer> _accelThresholdTimers = {};
   final Map<String, Timer> _connectTimeouts = {};
   final Map<String, Timer> _paramsLoadedTimers = {};
 
@@ -49,6 +53,9 @@ class AppController extends Notifier<AppState> {
   Timer? _throttle;
   Timer? _passwordTimer;
   Timer? _rescanTimer;
+
+  /// 每次开始/停止扫描递增；异步开始的回执只允许更新自己那一轮的状态。
+  int _scanEpoch = 0;
 
   int _lastFlush = 0;
   bool _disposed = false;
@@ -83,6 +90,11 @@ class AppController extends Notifier<AppState> {
     for (final t in _paramsLoadedTimers.values) {
       t.cancel();
     }
+    for (final t in _accelThresholdTimers.values) {
+      t.cancel();
+    }
+    _pendingAccelThreshold.clear();
+    _accelThresholdTimers.clear();
     for (final c in _connections.values) {
       unawaited(c.close());
     }
@@ -149,51 +161,73 @@ class AppController extends Notifier<AppState> {
 
     if (!state.bleSupported) return;
 
-    final enabled = await _transport.isBluetoothAvailable();
-    if (_disposed) return;
-    if (!enabled) {
-      // 原版这条文案不走 AppStrings，恒为英文。
-      state = state.copyWith(
-        bluetoothEnabled: false,
-        errorMessage: 'Bluetooth is not enabled.',
-      );
-      return;
-    }
+    final requestId = ++_scanEpoch;
+    // 先亮出停止按钮，不等平台回执。Android 大量广播回调占住主线程时，
+    // startScan 的回执可能迟到二十多秒；若等回执才把 isScanning 置真，
+    // 用户会以为没有开始、继续点刷新，从而发出重叠的启动/停止请求。
+    state = state.copyWith(
+      isScanning: true,
+      bluetoothEnabled: true,
+      clearError: true,
+    );
+    _scanTimeout?.cancel();
+    _scanTimeout = Timer(scanPeriod, stopScan);
 
     try {
       await _transport.startScan();
-      if (_disposed) return;
-      state = state.copyWith(isScanning: true, bluetoothEnabled: true);
-      _scanTimeout?.cancel();
-      _scanTimeout = Timer(scanPeriod, stopScan);
+    } on BluetoothDisabledException {
+      if (_disposed || requestId != _scanEpoch) return;
+      if (state.isScanning) {
+        _scanTimeout?.cancel();
+        _scanTimeout = null;
+        state = state.copyWith(
+          isScanning: false,
+          bluetoothEnabled: false,
+          // 原版这条文案不走 AppStrings，恒为英文。
+          errorMessage: 'Bluetooth is not enabled.',
+        );
+      }
     } catch (e) {
-      if (_disposed) return;
-      state = state.copyWith(
-        isScanning: false,
-        errorMessage: 'Scan failed: $e',
-      );
+      if (_disposed || requestId != _scanEpoch) return;
+      if (state.isScanning) {
+        _scanTimeout?.cancel();
+        _scanTimeout = null;
+        state = state.copyWith(
+          isScanning: false,
+          errorMessage: 'Scan failed: $e',
+        );
+      }
     }
   }
 
   Future<void> stopScan() async {
     if (!state.isScanning) return;
+    _scanEpoch++;
     _scanTimeout?.cancel();
     _scanTimeout = null;
     state = state.copyWith(isScanning: false);
     try {
       await _transport.stopScan();
-    } catch (_) {
+    } catch (e) {
+      bleLog('controller.stopScan caught $e');
       // 原版停止失败只打日志，不改状态。
     }
   }
 
   void _onScanResult(BleScanResult result) {
+    // 停止后平台可能还排着一批已发出的广播回调（大量广播下主线程回包会迟到）。
+    // 用户点了停止就应立即冻结列表；迟到的旧轮回调不能继续写入。
+    if (!state.isScanning) return;
     // RSSI 无效（iOS 保留值 127 / 非负值）的设备直接丢弃。
     // 平台上这类包没有可信信号强度，显示出来只会被误当成「很远的设备」。
     if (result.rssi >= 0) return;
-    // 与原版一致：先裁掉尾部 0x00 填充再解析（BleScannerScreen.kt:836-846）。
-    final trimmed = trimTrailingZeros(result.rawAd);
-    final structures = parseAdStructures(trimmed);
+    // 扫描热路径先做轻量协议特征预筛：周围大量无关 BLE 广播不进入完整
+    // AD 解析，避免每条回调都在 UI isolate 上分配一堆结构对象。
+    if (!mayContainBp2001Advertisement(result.rawAd)) return;
+    // 不能按字节值裁尾部 0x00：这里的 rawAd 由 universal_ble 重建，没有
+    // scanRecord 的尾部填充；MAC 末字节等有效载荷可能正好是 0x00。
+    // AD TLV 遇到 length=0 本身就会停止，真实填充也不影响解析。
+    final structures = parseAdStructures(result.rawAd);
     // 唯一准入判据：AD 0x16 且 4C 4B。没有 Scan Response 就不显示。
     if (!hasBp2001ServiceData(structures)) return;
 
@@ -204,8 +238,7 @@ class AppController extends Notifier<AppState> {
         : (deviceNameFromAd(structures) ?? 'Unknown');
 
     final prev = _buffer[result.deviceId] ?? state.devices[result.deviceId];
-    final interval =
-        prev == null ? 0 : result.timestamp - prev.timestamp;
+    final interval = prev == null ? 0 : result.timestamp - prev.timestamp;
 
     _buffer[result.deviceId] = DeviceState(
       id: result.deviceId,
@@ -321,9 +354,11 @@ class AppController extends Notifier<AppState> {
 
   void setFilterText(String value) => state = state.copyWith(filterText: value);
 
-  void setMajorFilter(String value) => state = state.copyWith(majorFilter: value);
+  void setMajorFilter(String value) =>
+      state = state.copyWith(majorFilter: value);
 
-  void setMinorFilter(String value) => state = state.copyWith(minorFilter: value);
+  void setMinorFilter(String value) =>
+      state = state.copyWith(minorFilter: value);
 
   void setRssiFilter(int value) {
     state = state.copyWith(rssiFilter: value);
@@ -349,6 +384,8 @@ class AppController extends Notifier<AppState> {
     final old = _connections.remove(id);
     if (old != null) await old.close();
     _connectTimeouts.remove(id)?.cancel();
+    _pendingAccelThreshold.remove(id);
+    _accelThresholdTimers.remove(id)?.cancel();
     _attempt[id] = attempt;
     _connectSettled.remove(id);
 
@@ -419,6 +456,10 @@ class AppController extends Notifier<AppState> {
             : '❌ ${error ?? S('解除失败', 'Unlock failed')}',
       );
     };
+    conn.onAccelThreshold = (ok, error) {
+      if (_connections[id] != conn) return;
+      _handleAccelThresholdResult(id, ok, error);
+    };
     conn.onParamRead = (reading) {
       if (_connections[id] != conn) return;
       _applyParamReading(id, reading);
@@ -483,6 +524,8 @@ class AppController extends Notifier<AppState> {
   void _handleUnexpectedDisconnect(String id) {
     _pendingReads.remove(id);
     _paramWritePending.remove(id);
+    _pendingAccelThreshold.remove(id);
+    _accelThresholdTimers.remove(id)?.cancel();
     _updateDevice(
       id,
       (d) => d.copyWith(conn: ConnStatus.disconnected, authenticated: false),
@@ -508,6 +551,8 @@ class AppController extends Notifier<AppState> {
     _connectTimeouts.remove(id)?.cancel();
     _pendingReads.remove(id);
     _paramWritePending.remove(id);
+    _pendingAccelThreshold.remove(id);
+    _accelThresholdTimers.remove(id)?.cancel();
     _paramsLoadedTimers.remove(id)?.cancel();
 
     _updateDevice(
@@ -538,8 +583,7 @@ class AppController extends Notifier<AppState> {
   Future<void> verifyPassword(String password) async {
     if (password.length < passwordMinLength) {
       state = state.copyWith(
-        passwordError:
-            S('密码至少4位', 'Password must be at least 4 characters'),
+        passwordError: S('密码至少4位', 'Password must be at least 4 characters'),
       );
       return;
     }
@@ -556,8 +600,10 @@ class AppController extends Notifier<AppState> {
     }
     if (dev?.conn != ConnStatus.connected) {
       state = state.copyWith(
-        passwordError:
-            S('设备已断开，请重新连接', 'Device disconnected, please reconnect'),
+        passwordError: S(
+          '设备已断开，请重新连接',
+          'Device disconnected, please reconnect',
+        ),
       );
       return;
     }
@@ -603,10 +649,7 @@ class AppController extends Notifier<AppState> {
   Future<void> dismissPasswordDialog() async {
     _passwordTimer?.cancel();
     final id = state.activeDeviceId;
-    state = state.copyWith(
-      showPasswordDialog: false,
-      clearPasswordError: true,
-    );
+    state = state.copyWith(showPasswordDialog: false, clearPasswordError: true);
     if (id == null) return;
     final dev = state.devices[id];
     if (dev != null && !dev.authenticated) {
@@ -616,10 +659,7 @@ class AppController extends Notifier<AppState> {
 
   /// 手动重新弹出密码框（详情页「Password」行改密码时不需要它）。
   void showPasswordDialog() {
-    state = state.copyWith(
-      showPasswordDialog: true,
-      clearPasswordError: true,
-    );
+    state = state.copyWith(showPasswordDialog: true, clearPasswordError: true);
   }
 
   // -------------------------------------------------------------- 详情页
@@ -628,6 +668,8 @@ class AppController extends Notifier<AppState> {
     final dev = state.devices[id];
     if (dev == null) return;
     final s = dev.sensorData;
+    final conn = _connections[id];
+    final supportsAccelThreshold = conn?.hasAccelThresholdSupport ?? false;
 
     final detail = dev.detail.copyWith(
       // 广播里解析出的 MAC 优先；iOS 的 id 是 UUID，不能当 MAC 显示。
@@ -638,6 +680,8 @@ class AppController extends Notifier<AppState> {
       minor: s?.minor ?? 0,
       txPowerCode: s == null ? 2 : txPowerDbmToCode(s.txPowerLevel),
       intervalCode: s?.intervalCode ?? 0,
+      supportsAccelThreshold: supportsAccelThreshold,
+      clearAccelThreshold: true,
     );
 
     state = state.copyWith(
@@ -654,6 +698,9 @@ class AppController extends Notifier<AppState> {
       unawaited(_readFirmware(id));
     });
     _startParamLoad(id);
+    if (supportsAccelThreshold && conn != null) {
+      unawaited(_readAccelThreshold(id, conn));
+    }
   }
 
   Future<void> navigateBack() async {
@@ -662,6 +709,93 @@ class AppController extends Notifier<AppState> {
       await disconnect(id);
     }
     state = state.copyWith(showDetailPage: false, clearEditResult: true);
+  }
+
+  /// 进详情页时读一次 FFA9；失败/不支持时保持 null，界面显示 "--"。
+  Future<void> _readAccelThreshold(String id, DeviceConnection conn) async {
+    final value = await conn.readAccelThreshold();
+    if (_disposed || _connections[id] != conn) return;
+    final dev = state.devices[id];
+    if (dev == null || dev.conn != ConnStatus.connected || value == null) return;
+    _updateDevice(
+      id,
+      (d) => d.copyWith(
+        detail: d.detail.copyWith(
+          supportsAccelThreshold: true,
+          accelThreshold: value,
+        ),
+      ),
+    );
+  }
+
+  /// 写加速度传感器灵敏度阈值；以 C7 回执为准更新/提示，3s 无回执超时。
+  Future<void> writeAccelThreshold(int value) async {
+    final id = state.activeDeviceId;
+    final conn = id == null ? null : _connections[id];
+    if (id == null || conn == null) return;
+    if (!conn.hasAccelThresholdSupport ||
+        !(state.devices[id]?.detail.supportsAccelThreshold ?? false)) {
+      state = state.copyWith(
+        editResult: '❌ ${S('设备不支持灵敏度设置', 'Sensitivity is not supported by this device')}',
+      );
+      return;
+    }
+    if (value < accelThresholdMin || value > accelThresholdMax) {
+      state = state.copyWith(
+        editResult: S('灵敏度阈值必须为 1~255', 'Sensitivity must be 1~255'),
+      );
+      return;
+    }
+    if (_pendingAccelThreshold.containsKey(id)) {
+      state = state.copyWith(
+        editResult:
+            S('正在写入灵敏度，请稍候...', 'Writing sensitivity, please wait...'),
+      );
+      return;
+    }
+
+    _pendingAccelThreshold[id] = value;
+    state = state.copyWith(
+      editResult: S('正在写入传感器灵敏度...', 'Writing sensor sensitivity...'),
+    );
+    _accelThresholdTimers[id]?.cancel();
+    _accelThresholdTimers[id] = Timer(accelThresholdAckTimeout, () {
+      if (_disposed || _pendingAccelThreshold.remove(id) == null) return;
+      _accelThresholdTimers.remove(id);
+      if (state.activeDeviceId != id) return;
+      state = state.copyWith(
+        editResult: '❌ ${S('设备无响应，请重试', 'No response, try again')}',
+      );
+    });
+    await conn.writeAccelThreshold(value);
+  }
+
+  void _handleAccelThresholdResult(String id, bool ok, String? error) {
+    final value = _pendingAccelThreshold.remove(id);
+    if (value == null) return;
+    _accelThresholdTimers.remove(id)?.cancel();
+    if (ok) {
+      _updateDevice(
+        id,
+        (d) => d.copyWith(
+          detail: d.detail.copyWith(
+            supportsAccelThreshold: true,
+            accelThreshold: value,
+          ),
+        ),
+      );
+      if (state.activeDeviceId == id) {
+        state = state.copyWith(
+          editResult: '✅ ${S('传感器灵敏度已修改为 $value', 'Sensor sensitivity set to $value')}',
+        );
+      }
+      return;
+    }
+    if (state.activeDeviceId == id) {
+      state = state.copyWith(
+        editResult: '❌ ${error ?? S('修改失败', 'Modification failed')}',
+      );
+    }
   }
 
   // -------------------------------------------------------------- 参数回读
@@ -739,15 +873,18 @@ class AppController extends Notifier<AppState> {
           break;
         case 0x03:
           detail = detail.copyWith(
-              measurePower: reading.measurePower ?? detail.measurePower);
+            measurePower: reading.measurePower ?? detail.measurePower,
+          );
           break;
         case 0x04:
           detail = detail.copyWith(
-              txPowerCode: reading.txPowerCode ?? detail.txPowerCode);
+            txPowerCode: reading.txPowerCode ?? detail.txPowerCode,
+          );
           break;
         case 0x05:
-          detail =
-              detail.copyWith(intervalCode: reading.interval ?? detail.intervalCode);
+          detail = detail.copyWith(
+            intervalCode: reading.interval ?? detail.intervalCode,
+          );
           break;
       }
       _updateDevice(id, (d) => d.copyWith(detail: detail));
@@ -793,9 +930,7 @@ class AppController extends Notifier<AppState> {
         detail: d.detail.copyWith(uuid: uuid.replaceAll('-', '').toUpperCase()),
       ),
     );
-    state = state.copyWith(
-      editResult: S('正在写入 UUID...', 'Writing UUID...'),
-    );
+    state = state.copyWith(editResult: S('正在写入 UUID...', 'Writing UUID...'));
     await conn.writeUuid(uuid);
   }
 
@@ -809,10 +944,11 @@ class AppController extends Notifier<AppState> {
       );
       return;
     }
-    _updateDevice(id, (d) => d.copyWith(detail: d.detail.copyWith(major: major)));
-    state = state.copyWith(
-      editResult: S('正在写入 Major...', 'Writing Major...'),
+    _updateDevice(
+      id,
+      (d) => d.copyWith(detail: d.detail.copyWith(major: major)),
     );
+    state = state.copyWith(editResult: S('正在写入 Major...', 'Writing Major...'));
     await conn.writeMajor(major);
   }
 
@@ -826,10 +962,11 @@ class AppController extends Notifier<AppState> {
       );
       return;
     }
-    _updateDevice(id, (d) => d.copyWith(detail: d.detail.copyWith(minor: minor)));
-    state = state.copyWith(
-      editResult: S('正在写入 Minor...', 'Writing Minor...'),
+    _updateDevice(
+      id,
+      (d) => d.copyWith(detail: d.detail.copyWith(minor: minor)),
     );
+    state = state.copyWith(editResult: S('正在写入 Minor...', 'Writing Minor...'));
     await conn.writeMinor(minor);
   }
 
@@ -848,9 +985,7 @@ class AppController extends Notifier<AppState> {
       id,
       (d) => d.copyWith(detail: d.detail.copyWith(intervalCode: code)),
     );
-    state = state.copyWith(
-      editResult: S('正在写入广播间隔...', 'Writing Interval...'),
-    );
+    state = state.copyWith(editResult: S('正在写入广播间隔...', 'Writing Interval...'));
     await conn.writeInterval(code);
   }
 
@@ -863,9 +998,7 @@ class AppController extends Notifier<AppState> {
       id,
       (d) => d.copyWith(detail: d.detail.copyWith(txPowerCode: code)),
     );
-    state = state.copyWith(
-      editResult: S('正在写入发射功率...', 'Writing Tx Power...'),
-    );
+    state = state.copyWith(editResult: S('正在写入发射功率...', 'Writing Tx Power...'));
     await conn.writeTxPower(code);
   }
 
@@ -906,14 +1039,10 @@ class AppController extends Notifier<AppState> {
     if (id == null) return;
     final conn = _connections[id];
     if (conn == null) {
-      state = state.copyWith(
-        editResult: S('设备未连接', 'Device not connected'),
-      );
+      state = state.copyWith(editResult: S('设备未连接', 'Device not connected'));
       return;
     }
-    state = state.copyWith(
-      editResult: S('正在解除报警...', 'Clearing alarm...'),
-    );
+    state = state.copyWith(editResult: S('正在解除报警...', 'Clearing alarm...'));
     await conn.unlockAlarm();
   }
 
@@ -946,9 +1075,7 @@ class AppController extends Notifier<AppState> {
     final next = update(current);
     _buffer[id] = next;
     if (state.devices.containsKey(id)) {
-      state = state.copyWith(
-        devices: {...state.devices, id: next},
-      );
+      state = state.copyWith(devices: {...state.devices, id: next});
     }
   }
 

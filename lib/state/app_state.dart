@@ -31,6 +31,12 @@ class DeviceDetail {
   /// 参考功率 dBm（-100~-30）。
   final int measurePower;
 
+  /// 设备是否暴露 FFA9（决定详情页是否显示灵敏度设置行）。
+  final bool supportsAccelThreshold;
+
+  /// 当前加速度传感器灵敏度阈值（1~255，值越大越不灵敏）；未读到为 null。
+  final int? accelThreshold;
+
   /// 用户最近一次输入的明文密码，用于详情页 Password 行回显。
   final String password;
 
@@ -43,6 +49,8 @@ class DeviceDetail {
     this.txPowerCode = 2,
     this.intervalCode = 0,
     this.measurePower = 0,
+    this.supportsAccelThreshold = false,
+    this.accelThreshold,
     this.password = '',
   });
 
@@ -55,6 +63,9 @@ class DeviceDetail {
     int? txPowerCode,
     int? intervalCode,
     int? measurePower,
+    bool? supportsAccelThreshold,
+    int? accelThreshold,
+    bool clearAccelThreshold = false,
     String? password,
   }) {
     return DeviceDetail(
@@ -66,6 +77,10 @@ class DeviceDetail {
       txPowerCode: txPowerCode ?? this.txPowerCode,
       intervalCode: intervalCode ?? this.intervalCode,
       measurePower: measurePower ?? this.measurePower,
+      supportsAccelThreshold:
+          supportsAccelThreshold ?? this.supportsAccelThreshold,
+      accelThreshold:
+          clearAccelThreshold ? null : (accelThreshold ?? this.accelThreshold),
       password: password ?? this.password,
     );
   }

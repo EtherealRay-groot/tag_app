@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/protocol/ble_ids.dart';
 import '../core/protocol/labels.dart';
 import '../l10n/s.dart';
 import '../state/app_controller.dart';
@@ -9,7 +10,7 @@ import 'dialogs/field_edit_dialog.dart';
 import 'widgets/detail_row.dart';
 import 'widgets/option_selector.dart';
 
-/// 设备详情页：9 行参数 + 三个滚轮 + 解除报警 + 返回。
+/// 设备详情页：参数行 + 三个滚轮 + 解除报警 + 返回。
 class DetailScreen extends ConsumerStatefulWidget {
   const DetailScreen({super.key});
 
@@ -153,6 +154,15 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
                     controller.writeMeasurePower(dbm);
                   },
                 ),
+              if (detail.supportsAccelThreshold)
+                DetailRow(
+                  label: 'Sensor Sensitivity',
+                  value: detail.accelThreshold?.toString() ?? '--',
+                  onEdit: () => _editAccelThreshold(
+                    controller,
+                    detail.accelThreshold,
+                  ),
+                ),
               DetailRow(
                 label: 'Password',
                 value: detail.password.isEmpty ? '********' : detail.password,
@@ -267,6 +277,29 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
         obscure: true,
         keyboardType: TextInputType.number,
         onConfirm: controller.changePassword,
+      ),
+    );
+  }
+
+  Future<void> _editAccelThreshold(AppController controller, int? current) {
+    return showDialog<void>(
+      context: context,
+      builder: (_) => FieldEditDialog(
+        title: 'Sensor Sensitivity',
+        label: S('灵敏度阈值（1~255）', 'Sensitivity threshold (1~255)'),
+        initialValue: '${current ?? accelThresholdDefault}',
+        keyboardType: TextInputType.number,
+        inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+        validator: (value) {
+          final parsed = int.tryParse(value);
+          if (parsed == null ||
+              parsed < accelThresholdMin ||
+              parsed > accelThresholdMax) {
+            return S('灵敏度阈值必须为 1~255', 'Sensitivity must be 1~255');
+          }
+          return null;
+        },
+        onConfirm: (value) => controller.writeAccelThreshold(int.parse(value)),
       ),
     );
   }

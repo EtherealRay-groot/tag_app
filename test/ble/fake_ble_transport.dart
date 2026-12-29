@@ -14,6 +14,20 @@ class FakeBleTransport implements BleTransport {
   /// 每次 write 的 `deviceId|characteristic|hex`。
   final List<String> writeLog = [];
 
+  /// 每次 read 的 `deviceId|characteristic`。
+  final List<String> readLog = [];
+
+  /// 按特征返回的读值；未配置的特征默认返回 "1.0"（用于 FFC8 版本号）。
+  final Map<String, Uint8List> readValues = {
+    charFfa9AccelThreshold.toLowerCase(): Uint8List.fromList([0x1E]),
+  };
+
+  /// 这些特征的 read 会抛异常（小写 UUID）。
+  final Set<String> failingReads = {};
+
+  /// 这些特征的 write 会抛异常（小写 UUID）。
+  final Set<String> failingWrites = {};
+
   /// 连接请求记录：`deviceId|autoConnect`。
   final List<String> connectLog = [];
 
@@ -30,16 +44,33 @@ class FakeBleTransport implements BleTransport {
   bool bleSupported = true;
   bool permissionsGranted = true;
 
+  /// 非空时 startScan 会等它完成，用来模拟平台回执迟到。
+  Completer<void>? scanStartCompleter;
+
+  /// 非空时 startScan 直接抛该异常。
+  Object? scanStartError;
+
+  int startScanCalls = 0;
+  int stopScanCalls = 0;
+
   int _timestamp = 1700000000000;
 
   @override
   Stream<BleScanResult> get scans => _scans.stream;
 
   @override
-  Future<void> startScan() async {}
+  Future<void> startScan() async {
+    startScanCalls++;
+    final error = scanStartError;
+    if (error != null) throw error;
+    final gate = scanStartCompleter;
+    if (gate != null) await gate.future;
+  }
 
   @override
-  Future<void> stopScan() async {}
+  Future<void> stopScan() async {
+    stopScanCalls++;
+  }
 
   @override
   Stream<bool> connectionState(String deviceId) => _connection(deviceId).stream;
@@ -63,7 +94,16 @@ class FakeBleTransport implements BleTransport {
   }
 
   @override
-  Future<Uint8List> read(String deviceId, String service, String characteristic) async {
+  Future<Uint8List> read(
+    String deviceId,
+    String service,
+    String characteristic,
+  ) async {
+    readLog.add('$deviceId|$characteristic');
+    final key = characteristic.toLowerCase();
+    if (failingReads.contains(key)) throw StateError('read failed');
+    final value = readValues[key];
+    if (value != null) return Uint8List.fromList(value);
     return Uint8List.fromList([0x31, 0x2E, 0x30]); // "1.0"
   }
 
@@ -74,6 +114,9 @@ class FakeBleTransport implements BleTransport {
     String characteristic,
     List<int> value,
   ) async {
+    if (failingWrites.contains(characteristic.toLowerCase())) {
+      throw StateError('write failed');
+    }
     final hex = value
         .map((b) => (b & 0xFF).toRadixString(16).toUpperCase().padLeft(2, '0'))
         .join();
@@ -116,13 +159,11 @@ class FakeBleTransport implements BleTransport {
 
   // ------------------------------------------------------------- 测试驱动
 
-  StreamController<bool> _connection(String deviceId) =>
-      _connectionControllers.putIfAbsent(
-          deviceId, () => StreamController<bool>.broadcast());
+  StreamController<bool> _connection(String deviceId) => _connectionControllers
+      .putIfAbsent(deviceId, () => StreamController<bool>.broadcast());
 
-  StreamController<Uint8List> _value(String key) =>
-      _valueControllers.putIfAbsent(
-          key, () => StreamController<Uint8List>.broadcast());
+  StreamController<Uint8List> _value(String key) => _valueControllers
+      .putIfAbsent(key, () => StreamController<Uint8List>.broadcast());
 
   /// 喂一个扫描结果。
   void emitScan({
@@ -133,13 +174,15 @@ class FakeBleTransport implements BleTransport {
     int? intervalMs,
   }) {
     _timestamp += intervalMs ?? 100;
-    _scans.add(BleScanResult(
-      deviceId: deviceId,
-      name: name,
-      rssi: rssi,
-      timestamp: _timestamp,
-      rawAd: rawAd ?? bp2001Ad(),
-    ));
+    _scans.add(
+      BleScanResult(
+        deviceId: deviceId,
+        name: name,
+        rssi: rssi,
+        timestamp: _timestamp,
+        rawAd: rawAd ?? bp2001Ad(),
+      ),
+    );
   }
 
   /// 喂一条 FFC4 文本 ACK。
@@ -152,7 +195,11 @@ class FakeBleTransport implements BleTransport {
     emitCharacteristic(deviceId, charFfc8ParamValue, bytes);
   }
 
-  void emitCharacteristic(String deviceId, String characteristic, List<int> data) {
+  void emitCharacteristic(
+    String deviceId,
+    String characteristic,
+    List<int> data,
+  ) {
     _value('$deviceId|$characteristic').add(Uint8List.fromList(data));
   }
 
@@ -173,33 +220,45 @@ class FakeBleTransport implements BleTransport {
 }
 
 /// 完整 BP2001 服务表（FFC0 / FFA0 / FFD0 / DIS）。
-List<BleServiceInfo> fullDeviceServices() => [
-      BleServiceInfo(uuid: serviceFfc0.toLowerCase(), characteristics: [
-        charFfc1Mode,
-        charFfc2Name,
-        charFfc3Password,
-        charFfc4Ack,
-        charFfc7ReadParam,
-        charFfc8ParamValue,
-        charF0caUnlock,
-      ].map((e) => e.toLowerCase()).toList()),
-      BleServiceInfo(uuid: serviceFfa0.toLowerCase(), characteristics: [
-        charFfa1Uuid,
-        charFfa2Major,
-        charFfa3Minor,
-        charFfa6Interval,
-        charFfa7TxPower,
-        charFfa8MeasurePower,
-      ].map((e) => e.toLowerCase()).toList()),
-      BleServiceInfo(uuid: serviceFfd0.toLowerCase(), characteristics: [
-        charFfd1Command,
-        charFfd2CommandResponse,
-      ].map((e) => e.toLowerCase()).toList()),
-      const BleServiceInfo(
-        uuid: '0000180a-0000-1000-8000-00805f9b34fb',
-        characteristics: ['00002a26-0000-1000-8000-00805f9b34fb'],
-      ),
-    ];
+///
+/// [includeAccelThreshold] 为 false 时省略 0xFFA9（模拟旧固件/无阈值特征）。
+List<BleServiceInfo> fullDeviceServices({bool includeAccelThreshold = true}) => [
+  BleServiceInfo(
+    uuid: serviceFfc0.toLowerCase(),
+    characteristics: [
+      charFfc1Mode,
+      charFfc2Name,
+      charFfc3Password,
+      charFfc4Ack,
+      charFfc7ReadParam,
+      charFfc8ParamValue,
+      charF0caUnlock,
+    ].map((e) => e.toLowerCase()).toList(),
+  ),
+  BleServiceInfo(
+    uuid: serviceFfa0.toLowerCase(),
+    characteristics: [
+      charFfa1Uuid,
+      charFfa2Major,
+      charFfa3Minor,
+      charFfa6Interval,
+      charFfa7TxPower,
+      charFfa8MeasurePower,
+      if (includeAccelThreshold) charFfa9AccelThreshold,
+    ].map((e) => e.toLowerCase()).toList(),
+  ),
+  BleServiceInfo(
+    uuid: serviceFfd0.toLowerCase(),
+    characteristics: [
+      charFfd1Command,
+      charFfd2CommandResponse,
+    ].map((e) => e.toLowerCase()).toList(),
+  ),
+  const BleServiceInfo(
+    uuid: '0000180a-0000-1000-8000-00805f9b34fb',
+    characteristics: ['00002a26-0000-1000-8000-00805f9b34fb'],
+  ),
+];
 
 /// 一份合法的 BP2001 广播：iBeacon 段 + 服务数据段 + 名称段。
 Uint8List bp2001Ad({
@@ -224,5 +283,14 @@ Uint8List bp2001Ad({
     intervalCode, txPower, //
     0xF0, 0xC8, 0x90, 0x02, 0x10, 0x9B, //
     0x08, 0x09, 0x4B, 0x30, 0x32, 0x31, 0x30, 0x39, 0x62,
+  ]);
+}
+
+/// 十六进制串（可含空白）→ 字节。
+Uint8List hexBytes(String hex) {
+  final clean = hex.replaceAll(RegExp(r'\s+'), '');
+  return Uint8List.fromList([
+    for (var i = 0; i < clean.length; i += 2)
+      int.parse(clean.substring(i, i + 2), radix: 16),
   ]);
 }
