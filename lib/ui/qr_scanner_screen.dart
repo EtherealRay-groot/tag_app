@@ -67,9 +67,7 @@ class _QrScannerScreenState extends ConsumerState<QrScannerScreen>
           ),
           Positioned.fill(
             child: IgnorePointer(
-              child: CustomPaint(
-                painter: _FramePainter(frameRect),
-              ),
+              child: CustomPaint(painter: _FramePainter(frameRect)),
             ),
           ),
           Positioned.fill(
@@ -98,8 +96,10 @@ class _QrScannerScreenState extends ConsumerState<QrScannerScreen>
                   color: Colors.black.withValues(alpha: 0.6),
                   borderRadius: BorderRadius.circular(20),
                 ),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 10,
+                ),
                 child: Text(
                   S('将二维码放入框内', 'Align QR code in frame'),
                   textAlign: TextAlign.center,
@@ -138,8 +138,10 @@ class _QrScannerScreenState extends ConsumerState<QrScannerScreen>
                     color: Colors.black.withValues(alpha: 0.8),
                     borderRadius: BorderRadius.circular(12),
                   ),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 20,
+                    vertical: 12,
+                  ),
                   child: Text(
                     _error!,
                     style: const TextStyle(fontSize: 14, color: _gold),
@@ -157,7 +159,8 @@ class _QrScannerScreenState extends ConsumerState<QrScannerScreen>
               child: _circleButton(
                 size: 44,
                 color: Colors.black.withValues(alpha: 0.5),
-                onTap: () => ref.read(appControllerProvider.notifier).closeQrScanner(),
+                onTap: () =>
+                    ref.read(appControllerProvider.notifier).closeQrScanner(),
                 child: const Icon(Icons.close, size: 24, color: Colors.white),
               ),
             ),
@@ -224,8 +227,9 @@ class _QrScannerScreenState extends ConsumerState<QrScannerScreen>
     if (raw == null) return;
     final text = raw.trim();
     if (!_isValidMac(text)) {
-      _showError(S('二维码内容不是有效的 MAC 地址',
-          'QR content is not a valid MAC address'));
+      _showError(
+        S('二维码内容不是有效的 MAC 地址', 'QR content is not a valid MAC address'),
+      );
       return;
     }
 
@@ -270,12 +274,22 @@ class _FramePainter extends CustomPainter {
     // 四块矩形围出中间的方形透明区。
     canvas.drawRect(Rect.fromLTRB(0, 0, size.width, frameRect.top), mask);
     canvas.drawRect(
-        Rect.fromLTRB(0, frameRect.bottom, size.width, size.height), mask);
+      Rect.fromLTRB(0, frameRect.bottom, size.width, size.height),
+      mask,
+    );
     canvas.drawRect(
-        Rect.fromLTRB(0, frameRect.top, frameRect.left, frameRect.bottom), mask);
+      Rect.fromLTRB(0, frameRect.top, frameRect.left, frameRect.bottom),
+      mask,
+    );
     canvas.drawRect(
-        Rect.fromLTRB(frameRect.right, frameRect.top, size.width, frameRect.bottom),
-        mask);
+      Rect.fromLTRB(
+        frameRect.right,
+        frameRect.top,
+        size.width,
+        frameRect.bottom,
+      ),
+      mask,
+    );
 
     const corner = 24.0;
     final paint = Paint()
@@ -334,8 +348,10 @@ class _ScanLinePainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final lineY = frameRect.top + frameRect.height * progress;
     const glowHeight = 36.0;
-    final glowTop = (lineY - glowHeight / 2)
-        .clamp(frameRect.top, frameRect.bottom - glowHeight);
+    final glowTop = (lineY - glowHeight / 2).clamp(
+      frameRect.top,
+      frameRect.bottom - glowHeight,
+    );
 
     final glowRect = Rect.fromLTWH(
       frameRect.left,
