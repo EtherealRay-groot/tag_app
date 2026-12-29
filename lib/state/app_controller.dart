@@ -7,6 +7,7 @@ import '../ble/ble_transport.dart';
 import '../ble/device_connection.dart';
 import '../ble/universal_ble_transport.dart';
 import '../core/protocol/ble_ids.dart';
+import '../core/protocol/device_type.dart';
 import '../core/protocol/labels.dart';
 import '../core/protocol/param_codec.dart';
 import '../core/protocol/scan_prefilter.dart';
@@ -241,6 +242,12 @@ class AppController extends Notifier<AppState> {
     if (!hasBp2001ServiceData(structures)) return;
 
     final sensor = parseSensorData(structures);
+
+    // 设备类型过滤：广播协议 BP1004v1.02 的 0x16 服务数据 value[12]
+    // Bit[7:5] 标识信标类型，001（资产标签）才是本 App 的目标设备；
+    // 000 标准信标、010 人员工卡、以及没有状态字节的老固件 12 字节包
+    // 一律不准入，避免周围无关 BLE 信标混进列表。
+    if (sensor?.deviceType != DeviceType.assetTag) return;
     final rawName = result.name;
     final name = (rawName != null && rawName.isNotEmpty)
         ? rawName

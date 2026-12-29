@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'device_type.dart';
 import 'ble_ids.dart';
 
 /// 从广播包里解析出的 BP2001 遥测数据。
@@ -31,6 +32,11 @@ class SensorData {
   /// 复合状态字节 bit0：拆卸/SOS。
   final bool isButtonPressed;
 
+  /// 扫描响应 0x16 服务数据 value[12] 的 Bit[7:5] 设备类型。
+  ///
+  /// 12 字节老固件包没有该字节，保持 [DeviceType.unknown]。
+  final DeviceType deviceType;
+
   const SensorData({
     this.intervalCode = 5,
     this.txPowerLevel = 0,
@@ -41,6 +47,7 @@ class SensorData {
     this.minor = 0,
     this.isMoving = false,
     this.isButtonPressed = false,
+    this.deviceType = DeviceType.unknown,
   });
 
   /// 电池电压（伏），用于设备卡显示。
@@ -56,6 +63,7 @@ class SensorData {
     int? minor,
     bool? isMoving,
     bool? isButtonPressed,
+    DeviceType? deviceType,
   }) {
     return SensorData(
       intervalCode: intervalCode ?? this.intervalCode,
@@ -67,6 +75,7 @@ class SensorData {
       minor: minor ?? this.minor,
       isMoving: isMoving ?? this.isMoving,
       isButtonPressed: isButtonPressed ?? this.isButtonPressed,
+      deviceType: deviceType ?? this.deviceType,
     );
   }
 
@@ -82,12 +91,13 @@ class SensorData {
         other.major == major &&
         other.minor == minor &&
         other.isMoving == isMoving &&
-        other.isButtonPressed == isButtonPressed;
+        other.isButtonPressed == isButtonPressed &&
+        other.deviceType == deviceType;
   }
 
   @override
   int get hashCode => Object.hash(intervalCode, txPowerLevel, battery, macAddress,
-      uuidHex, major, minor, isMoving, isButtonPressed);
+      uuidHex, major, minor, isMoving, isButtonPressed, deviceType);
 }
 
 /// 一条 AD 结构（长度字节已剥离）。
@@ -191,6 +201,7 @@ SensorData? parseSensorData(List<AdStructure> structures) {
   var minor = 0;
   var isMoving = false;
   var isButtonPressed = false;
+  var deviceType = DeviceType.unknown;
   var identified = false;
 
   // AD 0x0A（Tx Power Level）作为 0x16 里功率为 0 时的兜底。
@@ -213,6 +224,10 @@ SensorData? parseSensorData(List<AdStructure> structures) {
           txPowerLevel = toInt8(s.value[5]);
           // MAC 是显示序（`F0 C8 90 02 10 9B` → `F0C89002109B`）。
           macAddress = formatMac(bp2001MacBytes(s.value)!);
+          // 设备类型：value[12] 的 Bit[7:5]；老固件 12 字节包没有该字节。
+          deviceType = deviceTypeFromStatusByte(
+            s.value.length >= 13 ? s.value[12] : null,
+          );
         }
         break;
       case 0xFF:
@@ -244,6 +259,7 @@ SensorData? parseSensorData(List<AdStructure> structures) {
     minor: minor,
     isMoving: isMoving,
     isButtonPressed: isButtonPressed,
+    deviceType: deviceType,
   );
 }
 

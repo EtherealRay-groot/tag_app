@@ -19,8 +19,11 @@ void main() {
       controller.startScan();
       async.flushMicrotasks();
 
+      // BP1004 扫描响应 0x16：17 字节 value（末尾状态字节 0x20=资产标签
+      // + 运动 + 温湿度），MAC 末字节为 00，整体再带尾部 0x00 填充。
+      // 裁尾部 0x00 会把填充裁掉没关系，但不能误裁结构本体。
       final raw = hexBytes(
-        '0D 16 4C 4B 0B BA 08 00 F0 C8 90 02 10 00',
+        '11 16 4C 4B 0B BA 08 00 F0 C8 90 02 10 00 20 00 1C 5D 26 00',
       );
       fake.emitScan(
         deviceId: 'F0:C8:90:02:10:00',
