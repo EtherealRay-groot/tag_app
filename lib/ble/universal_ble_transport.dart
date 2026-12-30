@@ -95,10 +95,16 @@ class UniversalBleTransport implements BleTransport {
   /// 其它平台（尤其 Android）必须返回 null：Android 的系统 filter 按
   /// Service UUID 列表匹配，会丢掉只在 Scan Response 里带 0x16 的设备
   /// （Kotlin 版实测结论）。
+  ///
+  /// 必须用 128 位展开形式：插件 iOS 端的 UUID 校验只认
+  /// 8-4-4-4-12 完整格式，16 位短形式 '4B4C' 会被
+  /// invalidServiceUuid（Details: 21）拒绝，扫描根本起不来。
+  /// CoreBluetooth 把 0000XXXX-0000-1000-8000-00805F9B34FB 与
+  /// 16 位 UUID 视为同一个 CBUUID，广播里的 0x4B4C 仍能匹配。
   static g.UniversalScanFilter? scanFilterFor(bool ios) =>
       ios
           ? g.UniversalScanFilter(
-              withServices: ['4B4C'],
+              withServices: ['00004B4C-0000-1000-8000-00805F9B34FB'],
               withNamePrefix: const [],
               withManufacturerData: const [],
               withServiceData: const [],
