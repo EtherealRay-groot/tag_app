@@ -64,6 +64,9 @@ class AppController extends Notifier<AppState> {
   /// 参数写入保护窗口内的参数码。
   static const Set<int> _guardedCodes = {0x03, 0x04, 0x05};
 
+  /// 已读到的身份参数码（0x00/0x01/0x02），凑齐三项即登记精确 iBeacon 绑定。
+  final Map<String, Set<int>> _identityReadCodes = {};
+
   @override
   AppState build() {
     _transport = ref.watch(bleTransportProvider);
@@ -1001,6 +1004,28 @@ class AppController extends Notifier<AppState> {
           break;
       }
       _updateDevice(id, (d) => d.copyWith(detail: detail));
+    }
+
+    // 0x00/0x01/0x02 是 iBeacon 三元组真相：凑齐后登记精确绑定。
+    // （iOS 上 CLBeacon 只给 UUID/Major/Minor 不给 MAC，扫描期只能靠
+    // RSSI 猜；连接读回的参数即真相，登记后成精确映射。）
+    if (reading.code == 0x00 || reading.code == 0x01 || reading.code == 0x02) {
+      final codes = _identityReadCodes
+          .putIfAbsent(id, () => <int>{})
+        ..add(reading.code);
+      if (codes.containsAll(const {0x00, 0x01, 0x02})) {
+        _identityReadCodes.remove(id);
+        final d = state.devices[id]!;
+        if (d.detail.uuid.isNotEmpty) {
+          // 键用 deviceId（iOS 是外设 UUID）：与 bindSelected/patchIBeacon 一致。
+          _transport.recordIBeaconTriple(
+            mac: id,
+            uuidHex: d.detail.uuid,
+            major: d.detail.major,
+            minor: d.detail.minor,
+          );
+        }
+      }
     }
 
     // 每条响应后 250ms 再读下一条。

@@ -53,6 +53,26 @@ class FakeBleTransport implements BleTransport {
   int startScanCalls = 0;
   int stopScanCalls = 0;
 
+  /// recordIBeaconTriple 登记计数与最近一次参数。
+  int recordTripleCalls = 0;
+  ({String mac, String uuidHex, int major, int minor})? lastRecordedTriple;
+
+  @override
+  void recordIBeaconTriple({
+    required String mac,
+    required String uuidHex,
+    required int major,
+    required int minor,
+  }) {
+    recordTripleCalls++;
+    lastRecordedTriple = (
+      mac: mac,
+      uuidHex: uuidHex,
+      major: major,
+      minor: minor,
+    );
+  }
+
   int _timestamp = 1700000000000;
 
   @override

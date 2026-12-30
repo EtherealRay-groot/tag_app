@@ -119,4 +119,16 @@ abstract class BleTransport {
 
   /// 请求系统打开蓝牙（Android 会弹系统对话框）。
   Future<bool> enableBluetooth();
+
+  /// 用连接后 GATT 读回的参数登记该设备的 iBeacon 三元组（精确绑定）。
+  ///
+  /// iOS 上 CLBeacon 只给 (UUID, Major, Minor) 不给 MAC，扫描期只能靠
+  /// RSSI 猜；而连接读回的参数是设备亲口报的真相，登记后即成精确映射。
+  /// 不支持的平台是 no-op（默认实现）。
+  void recordIBeaconTriple({
+    required String mac,
+    required String uuidHex,
+    required int major,
+    required int minor,
+  }) {}
 }

@@ -142,6 +142,22 @@ class UniversalBleTransport implements BleTransport {
   /// 是否已为该 MAC 建立 CLBeacon 绑定。
   bool hasIBeaconBinding(String mac) => _iBeacon.hasBinding(mac);
 
+  @override
+  void recordIBeaconTriple({
+    required String mac,
+    required String uuidHex,
+    required int major,
+    required int minor,
+  }) {
+    _iBeacon.registry.record(
+      uuidHex: uuidHex,
+      major: major,
+      minor: minor,
+      mac: mac,
+    );
+    bleLog('ibeacon: exact bind from GATT $mac -> $uuidHex $major/$minor');
+  }
+
   /// 已绑定后，用 CLBeacon 数据补全一次广播（供选中时立即刷新）。
   /// 非 iOS 或未绑定时返回 null。
   List<int>? patchIBeacon(List<int> rawAd, String mac) {

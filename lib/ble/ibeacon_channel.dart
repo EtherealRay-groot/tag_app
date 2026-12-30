@@ -10,7 +10,7 @@ library;
 import 'dart:async';
 import 'dart:io' show Platform;
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:flutter/services.dart';
 
 import '../core/ibeacon/beacon_registry.dart';
@@ -84,9 +84,18 @@ class IBeaconChannel {
         minor: minor,
         rssi: (m['rssi'] as num?)?.toInt() ?? 0,
       );
-      _latest[_key(uuid, major, minor)] = reading;
+      final key = _key(uuid, major, minor);
+      if (!_latest.containsKey(key)) {
+        bleLog('ibeacon: CL $key rssi=${reading.rssi}');
+      }
+      _latest[key] = reading;
     }
   }
+
+  /// 仅供测试注入一条 CLBeacon 结果。
+  @visibleForTesting
+  void pushReading(IBeaconReading reading) =>
+      _latest[_key(reading.uuidHex, reading.major, reading.minor)] = reading;
 
   /// 用 CLBeacon 数据补全广播（仅 iOS）。
   ///
@@ -117,31 +126,44 @@ class IBeaconChannel {
 
   /// 把「当前收到的 CLBeacon」绑定到指定设备 MAC。
   ///
-  /// 在用户选中/展开设备时调用。若此刻恰好只有一个 CLBeacon，
-  /// 直接绑定它；多于一个时按 RSSI 最接近的来，并把结果记住。
-  /// 绑定成功后立即用 [injectBeaconAd] 让该设备显示出三元组。
+  /// 在用户选中/展开设备时调用。**多候选歧义处理**：同一 Proximity UUID
+  /// 是很多厂商信标的出厂值，CoreLocation 只按 UUID 过滤、不给 MAC；
+  /// 候选不唯一时按 RSSI 接近度选，且要求最优候选显著领先（≥10dB），
+  /// 否则拒绝绑定——宁可显示空三元组，也不能把别人的信标绑给这台设备。
+  /// （连接后 GATT 读回的参数会走 [BeaconRegistry.record] 精确绑定，
+  /// 不受此限制。）
   bool bindSelected({required String mac, required int rssi}) {
-    if (!isSupported || _latest.isEmpty) return false;
+    if (_latest.isEmpty) return false;
     if (registry.lookupByMac(mac) != null) return true;
 
-    IBeaconReading? best;
-    var bestDiff = 1 << 30;
-    for (final r in _latest.values) {
-      // 已被别的 MAC 占用的三元组跳过
-      final owner = registry.lookup(
-        uuidHex: r.uuidHex,
-        major: r.major,
-        minor: r.minor,
-      );
-      if (owner != null && owner != mac) continue;
-      final diff = (r.rssi - rssi).abs();
-      if (diff < bestDiff) {
-        bestDiff = diff;
-        best = r;
+    final candidates =
+        _latest.values
+            .where((r) {
+              final owner = registry.lookup(
+                uuidHex: r.uuidHex,
+                major: r.major,
+                minor: r.minor,
+              );
+              return owner == null || owner == mac;
+            })
+            .map((r) => (reading: r, diff: (r.rssi - rssi).abs()))
+            .toList()
+          ..sort((a, b) => a.diff.compareTo(b.diff));
+    if (candidates.isEmpty) return false;
+
+    if (candidates.length > 1) {
+      final margin = candidates[1].diff - candidates[0].diff;
+      if (margin < 10) {
+        bleLog(
+          'ibeacon: ambiguous candidates for $mac: '
+          '${candidates.map((c) => '${c.reading.major}/${c.reading.minor}'
+              '@${c.reading.rssi}(d${c.diff})').join(', ')}',
+        );
+        return false;
       }
     }
-    if (best == null) return false;
 
+    final best = candidates.first.reading;
     registry.record(
       uuidHex: best.uuidHex,
       major: best.major,

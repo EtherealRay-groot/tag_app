@@ -397,4 +397,38 @@ void main() {
       expect(fake.startScanCalls, startCalls + 1);
     });
   });
+
+  test('参数回读凑齐 UUID/Major/Minor 后登记精确 iBeacon 绑定', () {
+    fakeAsync((async) {
+      final id = scanOneDevice(async);
+      connectAndAuth(async, id);
+      async.elapse(const Duration(milliseconds: 600));
+
+      // 只读到 UUID 时还不登记（Major/Minor 未知会拼错三元组）。
+      fake.emitParamValue(id, [
+        0x24, 0x00, //
+        0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, //
+        0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00,
+      ]);
+      async.elapse(const Duration(milliseconds: 300));
+      expect(fake.recordTripleCalls, 0);
+
+      fake.emitParamValue(id, [0x24, 0x01, 0x00, 0x64]);
+      async.elapse(const Duration(milliseconds: 300));
+      expect(fake.recordTripleCalls, 0);
+
+      fake.emitParamValue(id, [0x24, 0x02, 0x00, 0x01]);
+      async.elapse(const Duration(milliseconds: 300));
+      expect(fake.recordTripleCalls, 1);
+      final t = fake.lastRecordedTriple!;
+      expect(t.mac, id);
+      expect(t.uuidHex, '112233445566778899AABBCCDDEEFF00');
+      expect(t.major, 100);
+      expect(t.minor, 1);
+
+      // 三元组只登记一次，后续读参数不再重复。
+      async.elapse(const Duration(milliseconds: 1000));
+      expect(fake.recordTripleCalls, 1);
+    });
+  });
 }
