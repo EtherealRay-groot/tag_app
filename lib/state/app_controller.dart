@@ -324,7 +324,8 @@ class AppController extends Notifier<AppState> {
     _lastFlush = DateTime.now().millisecondsSinceEpoch;
     final threshold = -(state.rssiFilter + 40);
     // 已经进入列表的设备要保持可见：后续 RSSI 波动只更新数据，不改变
-    // 入列资格；下拉刷新时清空断开设备，才会重新按门槛筛选。
+    // 入列资格；门槛调整（setRssiFilter）或下拉刷新清空时，才会重新按
+    // 门槛筛选。
     final pinned = state.expandedDeviceId;
     final previous = state.devices;
     final devices = <String, DeviceState>{};
@@ -420,8 +421,33 @@ class AppController extends Notifier<AppState> {
 
   void setRssiFilter(int value) {
     state = state.copyWith(rssiFilter: value);
+    // 门槛一变就立即生效：先 _flush 把缓存里现在够格的设备合并进来，
+    // 再重筛把低于新门槛的断连设备（含之前已入列的）马上移出，
+    // 不等下拉刷新（用户要求过滤设置直接对现在扫到的设备生效）。
     _lastFlush = 0;
     _flush();
+    _applyRssiThreshold();
+  }
+
+  /// 按当前门槛重筛 [state.devices]：只移除断连且低于门槛的设备，
+  /// 已连接/连接中与展开（钉住）的设备保留，与 [_flush] 的保留规则一致。
+  void _applyRssiThreshold() {
+    final threshold = -(state.rssiFilter + 40);
+    final pinned = state.expandedDeviceId;
+    final devices = <String, DeviceState>{};
+    final order = <String>[];
+    for (final id in state.order) {
+      final d = state.devices[id];
+      if (d == null) continue;
+      if (id != pinned &&
+          d.conn == ConnStatus.disconnected &&
+          d.rssi < threshold) {
+        continue;
+      }
+      devices[id] = d;
+      order.add(id);
+    }
+    state = state.copyWith(devices: devices, order: order);
   }
 
   // ------------------------------------------------------------------ 连接
