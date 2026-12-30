@@ -44,6 +44,15 @@ class _TagConfigAppState extends ConsumerState<TagConfigApp>
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // iOS 退后台后 CoreBluetooth 停止投递，回前台时底层扫描可能已停而
+    // isScanning 仍为 true，列表从此收不到包——回前台即重启底层扫描。
+    if (state == AppLifecycleState.resumed) {
+      ref.read(appControllerProvider.notifier).resumeScan();
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     return DynamicColorBuilder(
       builder: (lightDynamic, darkDynamic) {

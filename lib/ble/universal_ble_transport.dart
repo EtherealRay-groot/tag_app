@@ -71,9 +71,14 @@ class UniversalBleTransport implements BleTransport {
     // scanMode 必须显式传：universal_ble 不传时落到 Android ScanSettings.Builder
     // 的默认 LOW_POWER（低占空比），原 Kotlin 版则明确使用 LOW_LATENCY。
     // 不传 filter 也是原版行为：传 filter 可能丢只带 Scan Response 的设备。
+    //
+    // 例外是 iOS：不带 services 过滤时，周围所有 BLE 设备的每包广播都走同一条
+    // Pigeon 通道进 Dart 主 isolate，密集环境下排队拥塞，把 1s 广播的报告
+    // 延迟拉到 5-10s。iOS 的 services 过滤在 CoreBluetooth 系统层生效
+    // （插件注释：handled natively），4B4C 只出现在扫描响应里它也能匹配。
     try {
       await _scanChannel.startScan(
-        null,
+        scanFilterFor(IBeaconChannel.isSupported),
         g.UniversalScanConfig(
           android: g.AndroidOptions(scanMode: ub.AndroidScanMode.lowLatency),
           skipDuplicates: false,
@@ -84,6 +89,21 @@ class UniversalBleTransport implements BleTransport {
     }
     bleLog('transport.startScan returned after ${sw.elapsedMilliseconds}ms');
   }
+
+  /// iOS 端的系统级扫描过滤：只让 4B4C 设备进扫描回调。
+  ///
+  /// 其它平台（尤其 Android）必须返回 null：Android 的系统 filter 按
+  /// Service UUID 列表匹配，会丢掉只在 Scan Response 里带 0x16 的设备
+  /// （Kotlin 版实测结论）。
+  static g.UniversalScanFilter? scanFilterFor(bool ios) =>
+      ios
+          ? g.UniversalScanFilter(
+              withServices: ['4B4C'],
+              withNamePrefix: const [],
+              withManufacturerData: const [],
+              withServiceData: const [],
+            )
+          : null;
 
   @override
   Future<void> stopScan() async {

@@ -210,6 +210,23 @@ class AppController extends Notifier<AppState> {
 
   Future<void> refreshScannedDevices() => startScan(restart: true);
 
+  /// iOS 回前台恢复扫描。
+  ///
+  /// iOS 退后台后 CoreBluetooth 停止投递广播；回前台时底层扫描可能已停，
+  /// 而 isScanning 仍为 true（停止按钮还在），列表从此永远收不到包。
+  /// 这里在不改状态、不清列表、不动 5 分钟计时的前提下重启底层扫描
+  /// （startScan 内部会一并重启 CoreLocation 测距）。
+  Future<void> resumeScan() async {
+    if (_disposed || !state.isScanning || !state.bleSupported) return;
+    bleLog('controller.resumeScan: restarting native scan after resume');
+    try {
+      await _transport.stopScan();
+      await _transport.startScan();
+    } catch (e) {
+      bleLog('controller.resumeScan caught $e');
+    }
+  }
+
   Future<void> stopScan() async {
     if (!state.isScanning) return;
     _scanEpoch++;

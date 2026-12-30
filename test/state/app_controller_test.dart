@@ -373,4 +373,28 @@ void main() {
       expect(readState().devices.keys, contains('AA:BB:CC:DD:EE:02'));
     });
   });
+
+  test('resumeScan：回前台时重启底层扫描（修 iOS 后台回来不再上报）', () {
+    fakeAsync((async) {
+      final id = scanOneDevice(async);
+      expect(readState().isScanning, isTrue);
+      final startCalls = fake.startScanCalls;
+      final stopCalls = fake.stopScanCalls;
+
+      controller().resumeScan();
+      async.flushMicrotasks();
+      // 重启底层扫描但保持扫描状态与 5 分钟计时，不清列表。
+      expect(fake.stopScanCalls, stopCalls + 1);
+      expect(fake.startScanCalls, startCalls + 1);
+      expect(readState().isScanning, isTrue);
+      expect(readState().devices.keys, contains(id));
+
+      // 未在扫描时是 no-op。
+      controller().stopScan();
+      async.flushMicrotasks();
+      controller().resumeScan();
+      async.flushMicrotasks();
+      expect(fake.startScanCalls, startCalls + 1);
+    });
+  });
 }
