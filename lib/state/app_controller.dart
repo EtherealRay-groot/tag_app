@@ -776,13 +776,22 @@ class AppController extends Notifier<AppState> {
     final conn = _connections[id];
     final supportsAccelThreshold = conn?.hasAccelThresholdSupport ?? false;
 
+    // GATT 精确绑定（exactBeaconBound）之后，回读的 UUID/Major/Minor 才是真相；
+    // 广播合并出来的值可能还是点击时按 RSSI 猜测的旧三元组，不能压过它。
+    final exactBound = dev.exactBeaconBound;
     final detail = dev.detail.copyWith(
       // 广播里解析出的 MAC 优先；iOS 的 id 是 UUID，不能当 MAC 显示。
       mac: dev.displayAddress,
       name: dev.name,
-      uuid: s != null && s.uuidHex.isNotEmpty ? s.uuidHex : dev.detail.uuid,
-      major: s != null && s.major != 0 ? s.major : dev.detail.major,
-      minor: s != null && s.minor != 0 ? s.minor : dev.detail.minor,
+      uuid: exactBound
+          ? dev.detail.uuid
+          : (s != null && s.uuidHex.isNotEmpty ? s.uuidHex : dev.detail.uuid),
+      major: exactBound
+          ? dev.detail.major
+          : (s != null && s.major != 0 ? s.major : dev.detail.major),
+      minor: exactBound
+          ? dev.detail.minor
+          : (s != null && s.minor != 0 ? s.minor : dev.detail.minor),
       identityConfirmed: dev.detail.identityConfirmed ||
           (s != null &&
               (s.uuidHex.isNotEmpty || s.major != 0 || s.minor != 0)),
@@ -1018,9 +1027,11 @@ class AppController extends Notifier<AppState> {
         _identityReadCodes.remove(id);
         final d = state.devices[id]!;
         if (d.detail.uuid.isNotEmpty) {
-          // 键用 deviceId（iOS 是外设 UUID）：与 bindSelected/patchIBeacon 一致。
+          // 键用广播 0x16 里的真实 MAC（displayAddress：mac 为空时退回 id）。
+          // 与 bindSelected/patchIBeacon、扫描合并 lookupByMac 用同一套键；
+          // 若用外设 UUID，登记完永远查不到（iOS 上两者不同）。
           _transport.recordIBeaconTriple(
-            mac: id,
+            mac: d.displayAddress,
             uuidHex: d.detail.uuid,
             major: d.detail.major,
             minor: d.detail.minor,

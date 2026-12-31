@@ -449,7 +449,10 @@ void main() {
       async.elapse(const Duration(milliseconds: 300));
       expect(fake.recordTripleCalls, 1);
       final t = fake.lastRecordedTriple!;
-      expect(t.mac, id);
+      // 登记键是广播 0x16 里的真实 MAC（与 bindSelected / 扫描合并同一套键）；
+      // 不能用外设 UUID（iOS 的 state key）——那样回读登记永远查不到。
+      expect(t.mac, 'F0C89002109B');
+      expect(t.mac, isNot(id));
       expect(t.uuidHex, '112233445566778899AABBCCDDEEFF00');
       expect(t.major, 100);
       expect(t.minor, 1);
@@ -457,6 +460,54 @@ void main() {
       // 三元组只登记一次，后续读参数不再重复。
       async.elapse(const Duration(milliseconds: 1000));
       expect(fake.recordTripleCalls, 1);
+    });
+  });
+
+  test('重连进入详情页时，GATT 精确绑定值不被旧广播覆盖', () {
+    fakeAsync((async) {
+      final id = scanOneDevice(async);
+      connectAndAuth(async, id);
+      async.elapse(const Duration(milliseconds: 600));
+
+      // GATT 回读给出真值（与广播里旧的 0x2A40/1 不同）。
+      fake.emitParamValue(id, [
+        0x24, 0x00, //
+        0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, //
+        0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00,
+      ]);
+      async.elapse(const Duration(milliseconds: 300));
+      fake.emitParamValue(id, [0x24, 0x01, 0x00, 0x64]);
+      async.elapse(const Duration(milliseconds: 300));
+      fake.emitParamValue(id, [0x24, 0x02, 0x00, 0x07]);
+      async.elapse(const Duration(milliseconds: 300));
+
+      final bound = readState().devices[id]!;
+      expect(bound.exactBeaconBound, isTrue);
+      expect(bound.detail.uuid, '112233445566778899AABBCCDDEEFF00');
+      expect(bound.detail.major, 100);
+      expect(bound.detail.minor, 7);
+
+      // 扫描列表里仍是旧广播（iOS 合并出的旧三元组）——但精确绑定已置位。
+      fake.emitScan(deviceId: id);
+      async.elapse(const Duration(milliseconds: 250));
+      expect(readState().devices[id]!.sensorData!.major, 0x2A40);
+
+      // 断开并重连，重新进入详情页：GATT 精确值必须赢过旧广播值。
+      fake.emitDisconnect(id);
+      async.elapse(const Duration(milliseconds: 100));
+      expect(readState().showDetailPage, isFalse);
+
+      controller().connect(id);
+      async.elapse(const Duration(seconds: 2));
+      controller().verifyPassword('1234');
+      async.flushMicrotasks();
+      fake.emitAck(id, r'$@0C3');
+      async.elapse(const Duration(milliseconds: 500));
+
+      final detail = readState().devices[id]!.detail;
+      expect(detail.uuid, '112233445566778899AABBCCDDEEFF00');
+      expect(detail.major, 100);
+      expect(detail.minor, 7);
     });
   });
 }
