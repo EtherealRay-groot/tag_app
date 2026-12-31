@@ -834,8 +834,9 @@ class AppController extends Notifier<AppState> {
     final value = await conn.readAccelThreshold();
     if (_disposed || _connections[id] != conn) return;
     final dev = state.devices[id];
-    if (dev == null || dev.conn != ConnStatus.connected || value == null)
+    if (dev == null || dev.conn != ConnStatus.connected || value == null) {
       return;
+    }
     _updateDevice(
       id,
       (d) => d.copyWith(

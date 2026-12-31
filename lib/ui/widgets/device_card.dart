@@ -124,7 +124,7 @@ class DeviceCard extends StatelessWidget {
                 ),
                 if (sensor != null) ...[
                   const SizedBox(height: 6),
-                  _uuidRow(context, sensor),
+                  _uuidRow(context, sensor, identityTrusted),
                   _pairRow(
                     context,
                     'Major: ',
@@ -182,7 +182,7 @@ class DeviceCard extends StatelessWidget {
 
   // ------------------------------------------------------------------ 遥测行
 
-  Widget _uuidRow(BuildContext context, SensorData sensor) {
+  Widget _uuidRow(BuildContext context, SensorData sensor, bool identityTrusted) {
     final theme = Theme.of(context);
     return Row(
       children: [
@@ -193,7 +193,7 @@ class DeviceCard extends StatelessWidget {
         ),
         Expanded(
           child: Text(
-            sensor.uuidHex,
+            identityTrusted ? sensor.uuidHex : '--',
             // 不设 maxLines：32 位 HEX 是一个不可断词，宽度不够时整段换到下一行，
             // 与原版一致（原版截图里 "UUID:" 与值分处两行）。
             style: _valueStyle(context),
