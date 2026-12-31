@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../l10n/s.dart';
+import '../ble/ibeacon_channel.dart';
 import '../state/app_controller.dart';
 import '../state/app_state.dart';
 import 'dialogs/move_info_dialog.dart';
@@ -135,6 +136,8 @@ class _ScannerScreenState extends ConsumerState<ScannerScreen> {
                 expanded: _showFilter,
                 deviceCount: visible.length,
                 onToggle: () => setState(() => _showFilter = !_showFilter),
+                // iOS 在 GATT 精确绑定前广播里的 Major/Minor 不可信。
+                enableIdentityFilter: !IBeaconChannel.isSupported,
               ),
               const SizedBox(height: 6),
               Expanded(
@@ -176,6 +179,9 @@ class _ScannerScreenState extends ConsumerState<ScannerScreen> {
                             onTap: () => controller.toggleExpanded(device.id),
                             onConnect: () => controller.connect(device.id),
                             onShowMoveInfo: () => _showMoveInfo(context),
+                            identityTrusted:
+                                !IBeaconChannel.isSupported ||
+                                device.exactBeaconBound,
                           );
                         },
                       ),
@@ -231,8 +237,17 @@ class _ScannerScreenState extends ConsumerState<ScannerScreen> {
         final address = device.displayAddress.replaceAll(':', '').toUpperCase();
         if (!address.contains(filter)) continue;
       }
-      if (major != null && device.sensorData?.major != major) continue;
-      if (minor != null && device.sensorData?.minor != minor) continue;
+      // iOS 广播里的 Major/Minor 是 CLBeacon 猜测补全的，不能拿来筛选。
+      if (major != null &&
+          !IBeaconChannel.isSupported &&
+          device.sensorData?.major != major) {
+        continue;
+      }
+      if (minor != null &&
+          !IBeaconChannel.isSupported &&
+          device.sensorData?.minor != minor) {
+        continue;
+      }
       result.add(device);
     }
     return result;

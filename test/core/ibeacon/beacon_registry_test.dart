@@ -133,4 +133,46 @@ void main() {
       expect(merged, equals(withMfr), reason: '已有 0xFF 时保持原始数据不变');
     });
   });
+
+  group('绑定来源标记（GATT 精确 vs RSSI 猜测）', () {
+    late BeaconRegistry registry;
+
+    setUp(() {
+      registry = BeaconRegistry();
+    });
+
+    test('默认 record 是猜的来源（bindSelected RSSI 路径）', () {
+      registry.record(uuidHex: 'AAA', major: 1, minor: 1, mac: 'MAC1');
+      expect(registry.isExact('MAC1'), isFalse);
+    });
+
+    test('exact:true 记录后 isExact 为真（GATT 读回路径）', () {
+      registry
+          .record(uuidHex: 'AAA', major: 1, minor: 1, mac: 'MAC1', exact: true);
+      expect(registry.isExact('MAC1'), isTrue);
+    });
+
+    test('同一 MAC 先猜后 GATT：来源升级为精确', () {
+      registry.record(uuidHex: 'AAA', major: 1, minor: 1, mac: 'MAC1');
+      registry
+          .record(uuidHex: 'AAA', major: 1, minor: 1, mac: 'MAC1', exact: true);
+      expect(registry.isExact('MAC1'), isTrue);
+    });
+
+    test('同一 MAC 改参数后重新猜：精确标记被清除', () {
+      registry.record(uuidHex: 'AAA', major: 1, minor: 1, mac: 'MAC1',
+          exact: true);
+      // 设备改了 Major，重新展开时只能按 RSSI 猜，来源退回非精确。
+      registry.record(uuidHex: 'AAA', major: 2, minor: 1, mac: 'MAC1');
+      expect(registry.isExact('MAC1'), isFalse);
+    });
+
+    test('未知 MAC 与 clear() 后都是 false', () {
+      registry.record(uuidHex: 'AAA', major: 1, minor: 1, mac: 'MAC1',
+          exact: true);
+      expect(registry.isExact('NOPE'), isFalse);
+      registry.clear();
+      expect(registry.isExact('MAC1'), isFalse);
+    });
+  });
 }

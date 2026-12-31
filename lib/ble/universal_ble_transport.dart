@@ -160,6 +160,7 @@ class UniversalBleTransport implements BleTransport {
       major: major,
       minor: minor,
       mac: mac,
+      exact: true,
     );
     bleLog('ibeacon: exact bind from GATT $mac -> $uuidHex $major/$minor');
   }

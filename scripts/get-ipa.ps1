@@ -53,7 +53,19 @@ for ($i = 1; $i -le 20; $i++) {
   if (Test-Path $zip) { $have = (Get-Item $zip).Length }
   if ($have -ge $artifact.size_in_bytes) { break }
   "attempt {0}: {1:N1} / {2:N1} MB" -f $i, ($have / 1MB), ($artifact.size_in_bytes / 1MB)
-  & curl.exe -sSL --max-time 300 -C - -H "Authorization: token $token" -H "User-Agent: dsh" -o $zip $artifact.archive_download_url 2>&1 | Out-Null
+  $extraArgs = @()
+  # 下载走 302 → productionresultssaNN.blob.core.windows.net；本机系统 DNS
+  # 偶发解析不出该 CNAME 链，公共 DNS 223.5.5.5 能。先探出重定向目标，
+  # 再用 --resolve 把目标域直连到解析出的 IP。
+  $head = & curl.exe -sSI --max-redirs 0 --max-time 30 -H "Authorization: token $token" -H "User-Agent: dsh" $artifact.archive_download_url 2>$null
+  $loc = ($head | Select-String '^Location:\s*(\S+)').Matches[0].Groups[1].Value
+  if ($loc -match 'https://([^/]+)/') {
+    $targetHost = $Matches[1]
+    $r2 = Resolve-DnsName $targetHost -Server 223.5.5.5 -Type A -ErrorAction SilentlyContinue |
+      Where-Object { $_.IPAddress } | Select-Object -First 1
+    if ($r2) { $extraArgs += @('--resolve', "$targetHost`:443:$($r2.IPAddress)") }
+  }
+  & curl.exe -sSL --max-time 300 -C - @extraArgs -H "Authorization: token $token" -H "User-Agent: dsh" -o $zip $artifact.archive_download_url 2>&1 | Out-Null
   Start-Sleep -Seconds 3
 }
 if (-not (Test-Path $zip) -or (Get-Item $zip).Length -lt $artifact.size_in_bytes) {

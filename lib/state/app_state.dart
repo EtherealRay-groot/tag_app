@@ -128,6 +128,12 @@ class DeviceState {
   /// 详情页参数是否已回读完毕（控制顶部进度条）。
   final bool paramsLoaded;
 
+  /// iBeacon 三元组是否已经 GATT 精确绑定（连接读回后置位，永不清除）。
+  ///
+  /// iOS 上扫描期 Major/Minor 是 CLBeacon 按 RSSI 猜的，不可信；
+  /// 置位后广播值才等于设备真实参数，列表才能放心显示。
+  final bool exactBeaconBound;
+
   final String firmware;
 
   const DeviceState({
@@ -144,6 +150,7 @@ class DeviceState {
     this.authenticated = false,
     this.detail = const DeviceDetail(),
     this.paramsLoaded = false,
+    this.exactBeaconBound = false,
     this.firmware = '',
   });
 
@@ -177,6 +184,7 @@ class DeviceState {
     bool? authenticated,
     DeviceDetail? detail,
     bool? paramsLoaded,
+    bool? exactBeaconBound,
     String? firmware,
   }) {
     return DeviceState(
@@ -193,6 +201,7 @@ class DeviceState {
       authenticated: authenticated ?? this.authenticated,
       detail: detail ?? this.detail,
       paramsLoaded: paramsLoaded ?? this.paramsLoaded,
+      exactBeaconBound: exactBeaconBound ?? this.exactBeaconBound,
       firmware: firmware ?? this.firmware,
     );
   }

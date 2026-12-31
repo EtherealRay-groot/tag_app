@@ -317,6 +317,7 @@ class AppController extends Notifier<AppState> {
       authenticated: prev?.authenticated ?? false,
       detail: detail,
       paramsLoaded: prev?.paramsLoaded ?? false,
+      exactBeaconBound: prev?.exactBeaconBound ?? false,
       firmware: prev?.firmware ?? '',
     );
     _scheduleFlush();
@@ -1024,6 +1025,8 @@ class AppController extends Notifier<AppState> {
             major: d.detail.major,
             minor: d.detail.minor,
           );
+          // GATT 读回即真相：置位后 iOS 列表才敢显示 Major/Minor。
+          _updateDevice(id, (d) => d.copyWith(exactBeaconBound: true));
         }
       }
     }

@@ -17,16 +17,21 @@ import '../protocol/sensor_data.dart';
 class BeaconRegistry {
   final Map<String, String> _byTriple = <String, String>{};
   final Map<String, String> _tripleByMac = <String, String>{};
+  final Map<String, bool> _exactByMac = <String, bool>{};
 
   static String _key(String uuidHex, int major, int minor) =>
       '${uuidHex.toUpperCase()}|$major|$minor';
 
   /// 记录一台设备的 iBeacon 三元组（来自 0x16 或 0xFF 能解析到的广播）。
+  ///
+  /// [exact] 标记来源：true = 连接后 GATT 读回的设备自报真值（可信）；
+  /// false = 扫描期按 RSSI 猜测的绑定（iOS 上可能猜错，不可信）。
   void record({
     required String uuidHex,
     required int major,
     required int minor,
     required String mac,
+    bool exact = false,
   }) {
     if (uuidHex.isEmpty || mac.isEmpty) return;
     final key = _key(uuidHex, major, minor);
@@ -37,6 +42,7 @@ class BeaconRegistry {
     }
     _byTriple[key] = mac;
     _tripleByMac[mac] = key;
+    _exactByMac[mac] = exact;
   }
 
   /// 用 CLBeacon 的三元组反查设备 MAC；查不到返回 null。
@@ -62,9 +68,16 @@ class BeaconRegistry {
     return (uuidHex: parts[0], major: major, minor: minor);
   }
 
+  /// 该 MAC 当前的绑定是否来自 GATT 精确读回（true）还是 RSSI 猜测（false）。
+  ///
+  /// UI 用它决定 iOS 扫描列表能不能把 Major/Minor 显示出来：
+  /// 只有精确绑定后的值才与设备真实参数一致。
+  bool isExact(String mac) => _exactByMac[mac] ?? false;
+
   void clear() {
     _byTriple.clear();
     _tripleByMac.clear();
+    _exactByMac.clear();
   }
 }
 

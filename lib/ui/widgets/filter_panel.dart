@@ -14,11 +14,17 @@ class FilterPanel extends ConsumerWidget {
     required this.expanded,
     required this.onToggle,
     required this.deviceCount,
+    this.enableIdentityFilter = true,
   });
 
   final bool expanded;
   final VoidCallback onToggle;
   final int deviceCount;
+
+  /// Major/Minor 输入框是否可用。
+  ///
+  /// iOS 在 GATT 精确绑定前广播值不可信，这两个筛选没有意义。
+  final bool enableIdentityFilter;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -78,6 +84,7 @@ class FilterPanel extends ConsumerWidget {
               hint: S('筛选 Major', 'Filter Major'),
               keyboardType: TextInputType.number,
               onChanged: controller.setMajorFilter,
+              enabled: enableIdentityFilter,
             ),
             _filterField(
               context,
@@ -85,6 +92,7 @@ class FilterPanel extends ConsumerWidget {
               hint: S('筛选 Minor', 'Filter Minor'),
               keyboardType: TextInputType.number,
               onChanged: controller.setMinorFilter,
+              enabled: enableIdentityFilter,
             ),
             _RssiSlider(
               value: state.rssiFilter.toDouble(),
@@ -103,6 +111,7 @@ class FilterPanel extends ConsumerWidget {
     required String hint,
     required void Function(String) onChanged,
     TextInputType? keyboardType,
+    bool enabled = true,
   }) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -111,6 +120,7 @@ class FilterPanel extends ConsumerWidget {
         hint: hint,
         keyboardType: keyboardType,
         onChanged: onChanged,
+        enabled: enabled,
       ),
     );
   }
@@ -126,12 +136,14 @@ class _FilterField extends StatefulWidget {
     required this.hint,
     required this.onChanged,
     this.keyboardType,
+    this.enabled = true,
   });
 
   final String value;
   final String hint;
   final void Function(String) onChanged;
   final TextInputType? keyboardType;
+  final bool enabled;
 
   @override
   State<_FilterField> createState() => _FilterFieldState();
@@ -164,6 +176,7 @@ class _FilterFieldState extends State<_FilterField> {
     return TextField(
       controller: _controller,
       keyboardType: widget.keyboardType,
+      enabled: widget.enabled,
       style: theme.textTheme.bodySmall,
       decoration: InputDecoration(
         isDense: true,

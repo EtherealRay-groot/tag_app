@@ -221,6 +221,34 @@ void main() {
     });
   });
 
+  test('GATT 回读凑齐三元组后 exactBeaconBound 置位，且后续扫描保留', () {
+    fakeAsync((async) {
+      final id = scanOneDevice(async);
+      connectAndAuth(async, id);
+      // 回读队列推进到 0x00（UUID）。
+      async.elapse(const Duration(milliseconds: 600));
+      fake.emitParamValue(id, [
+        0x24, 0x00, //
+        0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, //
+        0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00,
+      ]);
+      async.elapse(const Duration(milliseconds: 300));
+      // 0x01 Major。
+      fake.emitParamValue(id, [0x24, 0x01, 0x00, 0x64]);
+      async.elapse(const Duration(milliseconds: 300));
+      // 0x02 Minor：凑齐三元组 → recordIBeaconTriple。
+      fake.emitParamValue(id, [0x24, 0x02, 0x00, 0x01]);
+      async.elapse(const Duration(milliseconds: 300));
+
+      expect(readState().devices[id]!.exactBeaconBound, isTrue);
+
+      // 后续扫描包必须保留该标记（不能被新广播清掉）。
+      fake.emitScan(deviceId: id);
+      async.elapse(const Duration(milliseconds: 250));
+      expect(readState().devices[id]!.exactBeaconBound, isTrue);
+    });
+  });
+
   test('解除报警失败时把错误写进 editResult', () {
     fakeAsync((async) {
       final id = scanOneDevice(async);

@@ -17,6 +17,7 @@ class DeviceCard extends StatelessWidget {
     required this.onTap,
     required this.onConnect,
     required this.onShowMoveInfo,
+    this.identityTrusted = true,
   });
 
   final DeviceState device;
@@ -24,6 +25,12 @@ class DeviceCard extends StatelessWidget {
   final VoidCallback onTap;
   final VoidCallback onConnect;
   final VoidCallback onShowMoveInfo;
+
+  /// 广播里的 Major/Minor 是否可信。
+  ///
+  /// iOS 在 GATT 精确绑定前是 CLBeacon 猜测补全的（可能串号），
+  /// 此时列表显示 '--' 而不是猜的值；Android 广播即真值，恒为 true。
+  final bool identityTrusted;
 
   static const Color _highlight = Color(0xFF81D4FA);
   static const Color _movingColor = Color(0xFFE65100);
@@ -121,9 +128,9 @@ class DeviceCard extends StatelessWidget {
                   _pairRow(
                     context,
                     'Major: ',
-                    '${sensor.major}',
+                    identityTrusted ? '${sensor.major}' : '--',
                     'Minor: ',
-                    '${sensor.minor}',
+                    identityTrusted ? '${sensor.minor}' : '--',
                   ),
                   _pairRow(
                     context,

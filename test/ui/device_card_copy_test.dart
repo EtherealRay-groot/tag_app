@@ -34,7 +34,11 @@ DeviceState buildDevice({List<int>? ad}) {
   );
 }
 
-Future<void> pumpCard(WidgetTester tester, DeviceState device) async {
+Future<void> pumpCard(
+  WidgetTester tester,
+  DeviceState device, {
+  bool identityTrusted = true,
+}) async {
   tester.view.physicalSize = const Size(1080, 2400);
   tester.view.devicePixelRatio = 3.0;
   addTearDown(() {
@@ -54,6 +58,7 @@ Future<void> pumpCard(WidgetTester tester, DeviceState device) async {
               onTap: () {},
               onConnect: () {},
               onShowMoveInfo: () {},
+              identityTrusted: identityTrusted,
             ),
           ),
         ),
