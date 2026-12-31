@@ -101,15 +101,14 @@ class UniversalBleTransport implements BleTransport {
   /// invalidServiceUuid（Details: 21）拒绝，扫描根本起不来。
   /// CoreBluetooth 把 0000XXXX-0000-1000-8000-00805F9B34FB 与
   /// 16 位 UUID 视为同一个 CBUUID，广播里的 0x4B4C 仍能匹配。
-  static g.UniversalScanFilter? scanFilterFor(bool ios) =>
-      ios
-          ? g.UniversalScanFilter(
-              withServices: ['00004B4C-0000-1000-8000-00805F9B34FB'],
-              withNamePrefix: const [],
-              withManufacturerData: const [],
-              withServiceData: const [],
-            )
-          : null;
+  static g.UniversalScanFilter? scanFilterFor(bool ios) => ios
+      ? g.UniversalScanFilter(
+          withServices: ['00004B4C-0000-1000-8000-00805F9B34FB'],
+          withNamePrefix: const [],
+          withManufacturerData: const [],
+          withServiceData: const [],
+        )
+      : null;
 
   @override
   Future<void> stopScan() async {
@@ -167,6 +166,7 @@ class UniversalBleTransport implements BleTransport {
 
   /// 已绑定后，用 CLBeacon 数据补全一次广播（供选中时立即刷新）。
   /// 非 iOS 或未绑定时返回 null。
+  @override
   List<int>? patchIBeacon(List<int> rawAd, String mac) {
     if (!IBeaconChannel.isSupported) return null;
     if (!_iBeacon.hasBinding(mac)) return null;

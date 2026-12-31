@@ -131,4 +131,9 @@ abstract class BleTransport {
     required int major,
     required int minor,
   }) {}
+
+  /// 若当前设备已有 iBeacon 绑定，用绑定值重建广播并返回新字节；否则返回 null。
+  ///
+  /// 仅 iOS 需要（CoreBluetooth 剥离 0xFF 厂商数据）；默认不处理。
+  List<int>? patchIBeacon(List<int> rawAd, String mac) => null;
 }

@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import '../core/protocol/ack.dart';
 import '../core/protocol/ble_ids.dart';
 import '../core/protocol/param_codec.dart';
+import '../core/protocol/sensor_data.dart' show bytesToHex;
 import '../core/protocol/timings.dart';
 import '../debug/ble_log.dart';
 import 'ble_transport.dart';
@@ -69,6 +70,10 @@ class DeviceConnection {
   /// 至少暴露 FFA9 才认为设备支持加速度传感器灵敏度设置。
   bool get hasAccelThresholdSupport => _has(charFfa9AccelThreshold);
 
+  /// FFA1/FFA2/FFA3 都存在才认为设备支持三元组直读（新固件放开为可读）。
+  bool get hasIdentityReadSupport =>
+      _has(charFfa1Uuid) && _has(charFfa2Major) && _has(charFfa3Minor);
+
   // ------------------------------------------------------------------ 连接
 
   /// 连接并完成就绪时序：discover → 300ms → MTU → 300ms → 订阅 → onReady。
@@ -106,7 +111,9 @@ class DeviceConnection {
       if (_closed) return;
       bleLog('gatt connected, discovering services');
       _services = await transport.discoverServices(deviceId);
-      bleLog('services: ${_services.map((s) => '${s.uuid}(${s.characteristics.length})').join(', ')}');
+      bleLog(
+        'services: ${_services.map((s) => '${s.uuid}(${s.characteristics.length})').join(', ')}',
+      );
       if (_closed) return;
 
       await Future<void>.delayed(mtuDelay);
@@ -128,8 +135,10 @@ class DeviceConnection {
       bleLog('ready: subscriptions done');
       // 诊断：参数回读依赖 FFC7/FFC8，部分平台/固件不暴露这两个特征。
       // 打出来便于区分「设备不支持」与「iOS 上发现失败」。
-      bleLog('hasReadParamSupport=$hasReadParamSupport '
-          '(FFC7=${_has(charFfc7ReadParam)}, FFC8=${_has(charFfc8ParamValue)})');
+      bleLog(
+        'hasReadParamSupport=$hasReadParamSupport '
+        '(FFC7=${_has(charFfc7ReadParam)}, FFC8=${_has(charFfc8ParamValue)})',
+      );
     } catch (error) {
       if (_closed) return;
       bleLog('connect failed: $error');
@@ -158,10 +167,9 @@ class DeviceConnection {
     if (!_has(characteristic)) return;
     // 先挂监听再订阅，避免首个通知丢失。
     _subscriptions.add(
-      transport.values(deviceId, service, characteristic).listen(
-            handler,
-            onError: (Object _) {},
-          ),
+      transport
+          .values(deviceId, service, characteristic)
+          .listen(handler, onError: (Object _) {}),
     );
     // 订阅失败不致命：设备可能没有 CCCD，此时只是收不到通知。
     unawaited(
@@ -210,9 +218,7 @@ class DeviceConnection {
           ack.ok,
           ack.ok
               ? null
-              : (ack.text.contains('#')
-                  ? '设备未授权: ${ack.text}'
-                  : ack.error),
+              : (ack.text.contains('#') ? '设备未授权: ${ack.text}' : ack.error),
         );
         break;
       case AckKind.param:
@@ -268,7 +274,11 @@ class DeviceConnection {
     }
     try {
       await transport.write(
-          deviceId, serviceFfc0, charF0caUnlock, unlockAlarmCmd());
+        deviceId,
+        serviceFfc0,
+        charF0caUnlock,
+        unlockAlarmCmd(),
+      );
     } catch (_) {
       onUnlock?.call(false, '写入失败');
     }
@@ -307,7 +317,11 @@ class DeviceConnection {
       _writeParam(serviceFfa0, charFfa7TxPower, txPowerCmd(code), 'TxPower');
 
   Future<void> writeMeasurePower(int dbm) => _writeParam(
-      serviceFfa0, charFfa8MeasurePower, measurePowerCmd(dbm), 'MeasurePower');
+    serviceFfa0,
+    charFfa8MeasurePower,
+    measurePowerCmd(dbm),
+    'MeasurePower',
+  );
 
   /// 读加速度传感器灵敏度阈值（FFA9，单字节）。
   ///
@@ -315,8 +329,11 @@ class DeviceConnection {
   Future<int?> readAccelThreshold() async {
     if (!_has(charFfa9AccelThreshold)) return null;
     try {
-      final raw =
-          await transport.read(deviceId, serviceFfa0, charFfa9AccelThreshold);
+      final raw = await transport.read(
+        deviceId,
+        serviceFfa0,
+        charFfa9AccelThreshold,
+      );
       if (raw.isEmpty) return null;
       return raw[0] & 0xFF;
     } catch (_) {
@@ -360,8 +377,7 @@ class DeviceConnection {
       return;
     }
     try {
-      await transport.write(
-          deviceId, serviceFfc0, charFfc1Mode, modeCmd(code));
+      await transport.write(deviceId, serviceFfc0, charFfc1Mode, modeCmd(code));
     } catch (_) {
       onParam?.call(false, '写入失败');
     }
@@ -372,7 +388,11 @@ class DeviceConnection {
     if (!_has(charFfc7ReadParam)) return;
     try {
       await transport.write(
-          deviceId, serviceFfc0, charFfc7ReadParam, readParamCmd(code));
+        deviceId,
+        serviceFfc0,
+        charFfc7ReadParam,
+        readParamCmd(code),
+      );
     } catch (_) {
       // 原版此处只打日志，不回调。
     }
@@ -382,11 +402,62 @@ class DeviceConnection {
   Future<String?> readFirmware() async {
     if (!_has(charFirmwareRevision)) return null;
     try {
-      final raw = await transport.read(deviceId, serviceDis, charFirmwareRevision);
+      final raw = await transport.read(
+        deviceId,
+        serviceDis,
+        charFirmwareRevision,
+      );
       return utf8.decode(raw, allowMalformed: true).trim();
     } catch (_) {
       return null;
     }
+  }
+
+  /// 直读 iBeacon 三元组（0xFFA1/0xFFA2/0xFFA3）。
+  ///
+  /// 新固件把 UUID/Major/Minor 特征放开为可读，直接返回当前生效参数：
+  /// UUID 16 字节（按广播顺序）、Major/Minor 各 2 字节（大端）。
+  /// 旧固件这三个特征是 Write-only，读取会抛 ATT 异常，此时返回 null。
+  /// 为兼容把写入缓冲区原样读回的固件（带 `$` 前缀），允许去掉首字节 0x24。
+  Future<({String uuidHex, int major, int minor})?> readIdentity() async {
+    if (!hasIdentityReadSupport) return null;
+    try {
+      final rawUuid = await transport.read(deviceId, serviceFfa0, charFfa1Uuid);
+      final rawMajor = await transport.read(
+        deviceId,
+        serviceFfa0,
+        charFfa2Major,
+      );
+      final rawMinor = await transport.read(
+        deviceId,
+        serviceFfa0,
+        charFfa3Minor,
+      );
+      final u = _identityPayload(rawUuid, 16);
+      final ma = _identityPayload(rawMajor, 2);
+      final mi = _identityPayload(rawMinor, 2);
+      if (u == null || ma == null || mi == null) return null;
+      return (
+        uuidHex: bytesToHex(u),
+        major: (ma[0] << 8) | ma[1],
+        minor: (mi[0] << 8) | mi[1],
+      );
+    } catch (_) {
+      // ATT 读不允许（旧固件）或链路异常：按不支持回读处理。
+      return null;
+    }
+  }
+
+  /// 取三元组载荷：优先按「纯数据」解析；若读回的是带 `$` 前缀的
+  /// 写入缓冲区（长度超过纯数据长度且首字节为 0x24），去掉前缀。
+  static Uint8List? _identityPayload(Uint8List raw, int length) {
+    if (raw.length >= length + 1 && raw[0] == 0x24) {
+      return Uint8List.sublistView(raw, 1, 1 + length);
+    }
+    if (raw.length >= length) {
+      return Uint8List.sublistView(raw, 0, length);
+    }
+    return null;
   }
 
   Future<void> _writeParam(

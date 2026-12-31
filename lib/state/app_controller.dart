@@ -287,9 +287,8 @@ class AppController extends Notifier<AppState> {
     final broadcastUuid = sensor?.uuidHex ?? '';
     final broadcastMajor = sensor?.major ?? 0;
     final broadcastMinor = sensor?.minor ?? 0;
-    final hasBroadcastIdentity = broadcastUuid.isNotEmpty ||
-        broadcastMajor != 0 ||
-        broadcastMinor != 0;
+    final hasBroadcastIdentity =
+        broadcastUuid.isNotEmpty || broadcastMajor != 0 || broadcastMinor != 0;
     final detail = initialDetail.identityConfirmed
         ? initialDetail
         : initialDetail.copyWith(
@@ -588,6 +587,8 @@ class AppController extends Notifier<AppState> {
       // 连接成功后补读固件版本（不展示，仅诊断用）。
       Future<void>.delayed(const Duration(milliseconds: 300), () {
         unawaited(_readFirmware(id));
+        // 同时直读 iBeacon 三元组（新固件把 FFA1/2/3 放开为可读）。
+        unawaited(_readIdentity(id));
       });
       return;
     }
@@ -792,9 +793,9 @@ class AppController extends Notifier<AppState> {
       minor: exactBound
           ? dev.detail.minor
           : (s != null && s.minor != 0 ? s.minor : dev.detail.minor),
-      identityConfirmed: dev.detail.identityConfirmed ||
-          (s != null &&
-              (s.uuidHex.isNotEmpty || s.major != 0 || s.minor != 0)),
+      identityConfirmed:
+          dev.detail.identityConfirmed ||
+          (s != null && (s.uuidHex.isNotEmpty || s.major != 0 || s.minor != 0)),
       txPowerCode: s == null ? 2 : txPowerDbmToCode(s.txPowerLevel),
       intervalCode: s?.intervalCode ?? 0,
       supportsAccelThreshold: supportsAccelThreshold,
@@ -833,7 +834,8 @@ class AppController extends Notifier<AppState> {
     final value = await conn.readAccelThreshold();
     if (_disposed || _connections[id] != conn) return;
     final dev = state.devices[id];
-    if (dev == null || dev.conn != ConnStatus.connected || value == null) return;
+    if (dev == null || dev.conn != ConnStatus.connected || value == null)
+      return;
     _updateDevice(
       id,
       (d) => d.copyWith(
@@ -845,6 +847,59 @@ class AppController extends Notifier<AppState> {
     );
   }
 
+  /// 连接就绪后直读 FFA1/FFA2/FFA3（新固件把三个特征放开为可读）。
+  ///
+  /// 读到的三元组是设备自报的真值：
+  /// 1. 先登记精确 iBeacon 绑定（iOS 列表随后才会显示 Major/Minor）；
+  /// 2. 直接补全当前设备详情与 `exactBeaconBound`；
+  /// 3. 用精确绑定重建一次当前广播，让设备栏立刻显示真实值。
+  /// 旧固件这三个特征只写不可读，`readIdentity()` 返回 null，行为保持原样（"--"）。
+  Future<void> _readIdentity(String id) async {
+    final conn = _connections[id];
+    if (conn == null || !conn.hasIdentityReadSupport) return;
+    final identity = await conn.readIdentity();
+    if (_disposed || _connections[id] != conn || identity == null) return;
+    final dev = state.devices[id];
+    if (dev == null || dev.conn != ConnStatus.connected) return;
+
+    final mac = dev.displayAddress;
+    _transport.recordIBeaconTriple(
+      mac: mac,
+      uuidHex: identity.uuidHex,
+      major: identity.major,
+      minor: identity.minor,
+    );
+
+    var next = dev.copyWith(
+      detail: dev.detail.copyWith(
+        uuid: identity.uuidHex,
+        major: identity.major,
+        minor: identity.minor,
+        identityConfirmed: true,
+      ),
+      exactBeaconBound: true,
+    );
+
+    // iOS 广播里没有 0xFF：用刚登记的精确绑定重建广播，列表才会显示真实三元组。
+    final rebuilt = _transport.patchIBeacon(dev.rawAd, mac);
+    if (rebuilt != null) {
+      final structures = parseAdStructures(rebuilt);
+      final sensor = parseSensorData(structures);
+      if (sensor != null) {
+        next = next.copyWith(
+          rawAd: Uint8List.fromList(rebuilt),
+          adStructures: structures,
+          sensorData: sensor,
+        );
+      }
+    }
+    _updateDevice(id, (_) => next);
+    bleLog(
+      'identity read from GATT $mac -> ${identity.uuidHex} '
+      '${identity.major}/${identity.minor}',
+    );
+  }
+
   /// 写加速度传感器灵敏度阈值；以 C7 回执为准更新/提示，3s 无回执超时。
   Future<void> writeAccelThreshold(int value) async {
     final id = state.activeDeviceId;
@@ -853,7 +908,8 @@ class AppController extends Notifier<AppState> {
     if (!conn.hasAccelThresholdSupport ||
         !(state.devices[id]?.detail.supportsAccelThreshold ?? false)) {
       state = state.copyWith(
-        editResult: '❌ ${S('设备不支持灵敏度设置', 'Sensitivity is not supported by this device')}',
+        editResult:
+            '❌ ${S('设备不支持灵敏度设置', 'Sensitivity is not supported by this device')}',
       );
       return;
     }
@@ -865,8 +921,7 @@ class AppController extends Notifier<AppState> {
     }
     if (_pendingAccelThreshold.containsKey(id)) {
       state = state.copyWith(
-        editResult:
-            S('正在写入灵敏度，请稍候...', 'Writing sensitivity, please wait...'),
+        editResult: S('正在写入灵敏度，请稍候...', 'Writing sensitivity, please wait...'),
       );
       return;
     }
@@ -903,7 +958,8 @@ class AppController extends Notifier<AppState> {
       );
       if (state.activeDeviceId == id) {
         state = state.copyWith(
-          editResult: '✅ ${S('传感器灵敏度已修改为 $value', 'Sensor sensitivity set to $value')}',
+          editResult:
+              '✅ ${S('传感器灵敏度已修改为 $value', 'Sensor sensitivity set to $value')}',
         );
       }
       return;
@@ -1020,8 +1076,7 @@ class AppController extends Notifier<AppState> {
     // （iOS 上 CLBeacon 只给 UUID/Major/Minor 不给 MAC，扫描期只能靠
     // RSSI 猜；连接读回的参数即真相，登记后成精确映射。）
     if (reading.code == 0x00 || reading.code == 0x01 || reading.code == 0x02) {
-      final codes = _identityReadCodes
-          .putIfAbsent(id, () => <int>{})
+      final codes = _identityReadCodes.putIfAbsent(id, () => <int>{})
         ..add(reading.code);
       if (codes.containsAll(const {0x00, 0x01, 0x02})) {
         _identityReadCodes.remove(id);
@@ -1079,10 +1134,10 @@ class AppController extends Notifier<AppState> {
     _updateDevice(
       id,
       (d) => d.copyWith(
-         detail: d.detail.copyWith(
-           uuid: uuid.replaceAll('-', '').toUpperCase(),
-           identityConfirmed: true,
-         ),
+        detail: d.detail.copyWith(
+          uuid: uuid.replaceAll('-', '').toUpperCase(),
+          identityConfirmed: true,
+        ),
       ),
     );
     state = state.copyWith(editResult: S('正在写入 UUID...', 'Writing UUID...'));
@@ -1102,10 +1157,7 @@ class AppController extends Notifier<AppState> {
     _updateDevice(
       id,
       (d) => d.copyWith(
-        detail: d.detail.copyWith(
-          major: major,
-          identityConfirmed: true,
-        ),
+        detail: d.detail.copyWith(major: major, identityConfirmed: true),
       ),
     );
     state = state.copyWith(editResult: S('正在写入 Major...', 'Writing Major...'));
@@ -1125,10 +1177,7 @@ class AppController extends Notifier<AppState> {
     _updateDevice(
       id,
       (d) => d.copyWith(
-        detail: d.detail.copyWith(
-          minor: minor,
-          identityConfirmed: true,
-        ),
+        detail: d.detail.copyWith(minor: minor, identityConfirmed: true),
       ),
     );
     state = state.copyWith(editResult: S('正在写入 Minor...', 'Writing Minor...'));

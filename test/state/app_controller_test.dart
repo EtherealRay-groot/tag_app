@@ -510,4 +510,89 @@ void main() {
       expect(detail.minor, 7);
     });
   });
+
+  test('连接就绪后直读 FFA1/2/3：填详情、置 exactBeaconBound 并登记精确绑定', () {
+    fakeAsync((async) {
+      fake.readValues[charFfa1Uuid.toLowerCase()] = hexBytes(
+        '112233445566778899AABBCCDDEEFF00',
+      );
+      fake.readValues[charFfa2Major.toLowerCase()] = Uint8List.fromList([
+        0x00,
+        0x64,
+      ]);
+      fake.readValues[charFfa3Minor.toLowerCase()] = Uint8List.fromList([
+        0x00,
+        0x07,
+      ]);
+      final id = scanOneDevice(async);
+      controller().connect(id);
+      async.elapse(const Duration(seconds: 2));
+      // 连接就绪 300ms 后立即直读（不等进详情页）。
+      expect(fake.readLog.where((r) => r.endsWith(charFfa1Uuid)).length, 1);
+      controller().verifyPassword('1234');
+      async.flushMicrotasks();
+      fake.emitAck(id, r'$@0C3');
+      async.elapse(const Duration(milliseconds: 500));
+
+      final dev = readState().devices[id]!;
+      expect(dev.exactBeaconBound, isTrue);
+      expect(dev.detail.uuid, '112233445566778899AABBCCDDEEFF00');
+      expect(dev.detail.major, 100);
+      expect(dev.detail.minor, 7);
+      expect(dev.detail.identityConfirmed, isTrue);
+      expect(fake.recordTripleCalls, 1);
+      final t = fake.lastRecordedTriple!;
+      expect(t.mac, 'F0C89002109B');
+      expect(t.uuidHex, '112233445566778899AABBCCDDEEFF00');
+      expect(t.major, 100);
+      expect(t.minor, 7);
+      expect(fake.patchIBeaconCalls, greaterThanOrEqualTo(1));
+    });
+  });
+
+  test('直读后用精确绑定重建广播：列表传感器数据同步为设备真值', () {
+    fakeAsync((async) {
+      fake.readValues[charFfa1Uuid.toLowerCase()] = hexBytes(
+        '112233445566778899AABBCCDDEEFF00',
+      );
+      fake.readValues[charFfa2Major.toLowerCase()] = Uint8List.fromList([
+        0x00,
+        0x64,
+      ]);
+      fake.readValues[charFfa3Minor.toLowerCase()] = Uint8List.fromList([
+        0x00,
+        0x07,
+      ]);
+      fake.patchedAd = bp2001Ad(major: 100, minor: 7);
+      final id = scanOneDevice(async);
+      controller().connect(id);
+      async.elapse(const Duration(seconds: 2));
+
+      final dev = readState().devices[id]!;
+      expect(dev.exactBeaconBound, isTrue);
+      expect(dev.sensorData, isNotNull);
+      expect(dev.sensorData!.major, 100);
+      expect(dev.sensorData!.minor, 7);
+      expect(dev.rawAd, fake.patchedAd);
+    });
+  });
+
+  test('旧固件（FFA1/2/3 不可读）：不登记、不置位，保持列表 "--" 的回退', () {
+    fakeAsync((async) {
+      fake.failingReads.addAll([
+        charFfa1Uuid.toLowerCase(),
+        charFfa2Major.toLowerCase(),
+        charFfa3Minor.toLowerCase(),
+      ]);
+      final id = scanOneDevice(async);
+      connectAndAuth(async, id);
+      async.elapse(const Duration(milliseconds: 600));
+
+      final dev = readState().devices[id]!;
+      expect(dev.exactBeaconBound, isFalse);
+      expect(fake.recordTripleCalls, 0);
+      // 旧固件行为不变：详情仍是广播里的（iOS 上为猜测/空）。
+      expect(dev.detail.major, 0x2A40);
+    });
+  });
 }

@@ -73,6 +73,17 @@ class FakeBleTransport implements BleTransport {
     );
   }
 
+  /// 模拟 iOS：已建立绑定后 patchIBeacon 返回重建后的广播；为空表示不重建。
+  Uint8List? patchedAd;
+  int patchIBeaconCalls = 0;
+
+  @override
+  List<int>? patchIBeacon(List<int> rawAd, String mac) {
+    patchIBeaconCalls++;
+    final patched = patchedAd;
+    return patched == null ? null : Uint8List.fromList(patched);
+  }
+
   int _timestamp = 1700000000000;
 
   @override
@@ -242,43 +253,44 @@ class FakeBleTransport implements BleTransport {
 /// 完整 BP2001 服务表（FFC0 / FFA0 / FFD0 / DIS）。
 ///
 /// [includeAccelThreshold] 为 false 时省略 0xFFA9（模拟旧固件/无阈值特征）。
-List<BleServiceInfo> fullDeviceServices({bool includeAccelThreshold = true}) => [
-  BleServiceInfo(
-    uuid: serviceFfc0.toLowerCase(),
-    characteristics: [
-      charFfc1Mode,
-      charFfc2Name,
-      charFfc3Password,
-      charFfc4Ack,
-      charFfc7ReadParam,
-      charFfc8ParamValue,
-      charF0caUnlock,
-    ].map((e) => e.toLowerCase()).toList(),
-  ),
-  BleServiceInfo(
-    uuid: serviceFfa0.toLowerCase(),
-    characteristics: [
-      charFfa1Uuid,
-      charFfa2Major,
-      charFfa3Minor,
-      charFfa6Interval,
-      charFfa7TxPower,
-      charFfa8MeasurePower,
-      if (includeAccelThreshold) charFfa9AccelThreshold,
-    ].map((e) => e.toLowerCase()).toList(),
-  ),
-  BleServiceInfo(
-    uuid: serviceFfd0.toLowerCase(),
-    characteristics: [
-      charFfd1Command,
-      charFfd2CommandResponse,
-    ].map((e) => e.toLowerCase()).toList(),
-  ),
-  const BleServiceInfo(
-    uuid: '0000180a-0000-1000-8000-00805f9b34fb',
-    characteristics: ['00002a26-0000-1000-8000-00805f9b34fb'],
-  ),
-];
+List<BleServiceInfo> fullDeviceServices({bool includeAccelThreshold = true}) =>
+    [
+      BleServiceInfo(
+        uuid: serviceFfc0.toLowerCase(),
+        characteristics: [
+          charFfc1Mode,
+          charFfc2Name,
+          charFfc3Password,
+          charFfc4Ack,
+          charFfc7ReadParam,
+          charFfc8ParamValue,
+          charF0caUnlock,
+        ].map((e) => e.toLowerCase()).toList(),
+      ),
+      BleServiceInfo(
+        uuid: serviceFfa0.toLowerCase(),
+        characteristics: [
+          charFfa1Uuid,
+          charFfa2Major,
+          charFfa3Minor,
+          charFfa6Interval,
+          charFfa7TxPower,
+          charFfa8MeasurePower,
+          if (includeAccelThreshold) charFfa9AccelThreshold,
+        ].map((e) => e.toLowerCase()).toList(),
+      ),
+      BleServiceInfo(
+        uuid: serviceFfd0.toLowerCase(),
+        characteristics: [
+          charFfd1Command,
+          charFfd2CommandResponse,
+        ].map((e) => e.toLowerCase()).toList(),
+      ),
+      const BleServiceInfo(
+        uuid: '0000180a-0000-1000-8000-00805f9b34fb',
+        characteristics: ['00002a26-0000-1000-8000-00805f9b34fb'],
+      ),
+    ];
 
 /// 一份合法的 BP2001 广播：iBeacon 段 + 服务数据段 + 名称段。
 Uint8List bp2001Ad({
